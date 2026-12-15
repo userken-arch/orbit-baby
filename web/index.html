@@ -100,17 +100,11 @@
   #see img { width: 40px; height: 26px; border-radius: 7px; object-fit: cover; object-position: top left; box-shadow: 0 0 0 1px var(--veil); }
   #see[aria-pressed="false"] { opacity: .35; }
   #see[aria-pressed="false"] img { filter: grayscale(1); }
-  /* ask / do */
-  .modes { display: inline-flex; padding: 3px; border-radius: 16px; background: var(--veil); flex: 0 0 auto; }
-  .modes button { height: 26px; padding: 0 11px; border-radius: 13px; font-size: 12.5px; color: var(--haze); transition: background-color .15s, color .15s; }
-  .modes button[aria-pressed="true"] { background: rgba(238, 234, 255, .12); color: var(--pearl); }
-  body[data-intent="do"] .modes button[aria-pressed="true"] { background: rgba(70, 217, 200, .18); color: var(--lagoon); }
-  body[data-intent="do"] #see, body[data-intent="do"] #web { display: none; }
 
   @media (prefers-reduced-motion: reduce) { .turn { animation: none; } }
 </style>
 </head>
-<body data-mode="idle" data-intent="ask">
+<body data-mode="idle">
   <button class="view idle" id="idle" type="button" title="Open Orbit (Super+O)" aria-label="Open Orbit"></button>
 
   <button class="view work" id="work" type="button" title="Click to stop">
@@ -125,10 +119,6 @@
       <button class="tool" id="web" type="button" aria-pressed="false" title="Search the web for this (Alt+W)" aria-label="Search the web">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>
       </button>
-      <span class="modes" role="group" aria-label="Mode (Tab)">
-        <button type="button" id="mAsk" aria-pressed="true">Ask</button>
-        <button type="button" id="mDo" aria-pressed="false">Do</button>
-      </span>
     </div>
   </div>
 
@@ -243,7 +233,7 @@ const Orb = (() => {
       // idle | listening | thinking | speaking | working | done | error
       energyTarget = { idle: 0.2, listening: 0.35, thinking: 0.85, speaking: 0.6, working: 0.7, done: 0.3, error: 0.25 }[mood] ?? 0.3;
       satelliteTarget = mood === 'working' ? 1 : 0;
-      palette = mood === 'error' ? 'error' : (mood === 'working' || mood === 'done' || document.body.dataset.intent === 'do') ? 'do' : 'ask';
+      palette = mood === 'error' ? 'error' : (mood === 'working' || mood === 'done') ? 'do' : 'ask';
     },
     pulse(k = 0.25) { energy = Math.min(1.4, energy + k); },
     look() { ring = 1; },
@@ -262,16 +252,10 @@ function seatOrb() {
 
 /* ===================== state from the server ===================== */
 const sheet = $('sheet'), input = $('q'), seeBtn = $('see'), webBtn = $('web');
-let history = [], controller = null, mode = 'idle', intent = 'ask', capture = null, see = false, shownTask = null;
+let history = [], controller = null, mode = 'idle', capture = null, see = false, shownTask = null, openedAt = 0;
 let web = localStorage.getItem('orbit-baby-web') === '1';
 
-const PLACEHOLDER = { ask: 'Ask about this, or anything', do: 'Tell Orbit what to do' };
-function setIntent(i) {
-  intent = i; document.body.dataset.intent = i;
-  $('mAsk').setAttribute('aria-pressed', String(i === 'ask')); $('mDo').setAttribute('aria-pressed', String(i === 'do'));
-  input.placeholder = PLACEHOLDER[i];
-  if (mode === 'open' && !controller) Orb.set('listening');
-}
+input.placeholder = 'Ask, or tell Orbit to do something';
 const setWeb = (on) => { web = on; webBtn.setAttribute('aria-pressed', String(on)); localStorage.setItem('orbit-baby-web', on ? '1' : '0'); };
 const setSee = (on) => {
   see = on && !!capture; seeBtn.setAttribute('aria-pressed', String(see));
@@ -312,7 +296,7 @@ function applyState(s) {
     reset(false);
     capture = s.capture; seeBtn.hidden = !capture;
     if (capture) $('thumb').src = `/api/capture.jpg?t=${capture.at}`;
-    setSee(true); setIntent('ask');
+    setSee(true); openedAt = Date.now();
     const t = s.task, key = t && `${t.goal}|${t.total_s}`;
     if (t && ['failed', 'stopped'].includes(t.status) && key !== shownTask) { shownTask = key; showTaskLog(t); }
   }
@@ -402,6 +386,7 @@ async function ask(q) {
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const ev = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
+        if (ev.type === 'handoff') { turn.remove(); continue; }
         if (ev.type === 'notice') note.textContent = ev.message;
         else if (ev.type === 'sources') {
           sources = ev.sources;
@@ -429,17 +414,17 @@ $('idle').addEventListener('click', () => { Orb.press(); post('/api/open'); });
 $('idle').addEventListener('pointerenter', () => Orb.hover(true));
 $('idle').addEventListener('pointerleave', () => Orb.hover(false));
 $('work').addEventListener('click', () => post('/api/open'));   // stop if running, else dismiss / show details
-$('mAsk').addEventListener('click', () => { setIntent('ask'); input.focus(); });
-$('mDo').addEventListener('click', () => { setIntent('do'); input.focus(); });
+// Click anywhere else: put the panel away (and leave focus where you clicked).
+window.addEventListener('blur', () => {
+  setTimeout(() => {
+    if (mode === 'open' && !document.hasFocus() && Date.now() - openedAt > 700) post('/api/close', { reason: 'blur' });
+  }, 120);
+});
 webBtn.addEventListener('click', () => { setWeb(!web); input.focus(); });
 seeBtn.addEventListener('click', () => { setSee(!see); input.focus(); });
 input.addEventListener('input', () => { if (!controller) Orb.pulse(0.04); });
 input.addEventListener('keydown', (e) => {
-  if (e.key === 'Tab') { e.preventDefault(); setIntent(intent === 'do' ? 'ask' : 'do'); return; }
-  if (e.key === 'Enter' && input.value.trim()) {
-    const q = input.value.trim(); input.value = '';
-    if (intent === 'do') { shownTask = null; post('/api/do', { goal: q }); } else ask(q);
-  }
+  if (e.key === 'Enter' && input.value.trim()) { const q = input.value.trim(); input.value = ''; shownTask = null; ask(q); }
 });
 document.addEventListener('keydown', (e) => {
   if (mode !== 'open') return;

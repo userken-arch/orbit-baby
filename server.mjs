@@ -155,6 +155,28 @@ export function thinkStripper() {
   };
 }
 
+// ------------------------------------------------------------------ router: answer, or act?
+// One input box. Requests that start with an action verb go to fastagent; everything else is answered.
+const REQUEST = /^(?:(?:hey|ok|okay|yo)[,\s]+)?(?:orbit[,:]?\s+)?((?:(?:can|could|would|will) you|please|pls|plz|go ahead and|i want you to|i need you to|help me)\s+)*/i;
+const ACTION = new RegExp('^(?:' + [
+  'open', 'close', 'play', 'pause', 'resume', 'stop', 'skip', 'replay', 'mute', 'unmute', 'launch', 'start', 'quit', 'exit',
+  'search(?: for)?', 'google', 'look up', 'go to', 'go back', 'navigate', 'visit', 'type', 'click', 'press', 'scroll',
+  'turn (?:up|down|on|off)', 'volume', 'switch to', 'focus', 'move', 'resize', 'maximi[sz]e', 'minimi[sz]e',
+  'full ?screen', 'make (?:it|this|that|the \\w+) (?:full ?screen|bigger|smaller|louder|quieter)', 'put (?:on|it)',
+  'screenshot', 'take a screenshot', 'refresh', 'reload', 'download', 'bookmark', 'copy', 'paste',
+  'watch', 'listen to', 'queue', 'next', 'previous',
+].join('|') + ')\\b', 'i');
+
+export function route(text) {
+  const q = String(text).trim();
+  const m = q.match(REQUEST);
+  const asked = Boolean(m && m[1]);                 // "can you …", "please …"
+  const rest = q.slice(m ? m[0].length : 0);
+  if (ACTION.test(rest)) return 'do';
+  if (!asked && /\?\s*$/.test(q)) return 'ask';
+  return 'ask';
+}
+
 // ------------------------------------------------------------------ ask (NDJSON stream)
 const SYSTEM = `You are Orbit Baby, a tiny, fast desktop assistant living in a search pill.
 Answer directly and concisely (a few sentences or a short list unless asked for more).
@@ -171,6 +193,12 @@ async function ask(req, res) {
   const ctrl = new AbortController();
   res.on('close', () => ctrl.abort());
   if (!q) { send({ type: 'error', message: 'empty question' }); return res.end(); }
+  if (body.route !== false && route(q) === 'do') {
+    send({ type: 'handoff', goal: q });
+    res.end();
+    runTask(q).catch((e) => console.error('task failed to start:', e.message));
+    return;
+  }
 
   const key = apiKey();
   if (!key) {
@@ -424,13 +452,13 @@ async function open() {
   return publicState();
 }
 
-async function close() {
+async function close(reason) {
   const pw = await pillWindow(); if (pw?.pinned) await unstick();
   if (state.mode === 'idle' || state.mode === 'working') return publicState();
   state.mode = 'idle';
   broadcast();
   await park();
-  await refocusPrev();
+  if (reason !== 'blur') await refocusPrev();   // clicked away: leave focus where the user put it
   return publicState();
 }
 
@@ -567,7 +595,10 @@ export function createApp() {
         return json(res, 200, await runTask(String(goal).trim().slice(0, 1000)));
       }
       if (url.pathname === '/api/stop' && req.method === 'POST') return json(res, 200, await stopTask());
-      if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') return json(res, 200, await close());
+      if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') {
+        const { reason } = JSON.parse(await readBody(req) || '{}');
+        return json(res, 200, await close(reason));
+      }
       if (url.pathname === '/api/size' && req.method === 'POST') {
         const { h } = JSON.parse(await readBody(req) || '{}');
         return json(res, 200, await setHeight(Number(h) || PILL_H));

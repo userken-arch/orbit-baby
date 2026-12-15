@@ -79,3 +79,14 @@ test('parseFastagentLine tracks steps, pass and failure', async () => {
   parseFastagentLine('STREAM RUN FAILED: step 2: vk_type refused', f);
   assert.equal(f.status, 'failed'); assert.match(f.error, /refused/);
 });
+
+test('route: actions go to fastagent, questions get answers', async () => {
+  const { route } = await import('../server.mjs');
+  const doing = ['play me shenseea sidechick song on youtube in full screen', 'can you open my homelab repo?',
+    'pause the music', 'Orbit, close this tab', 'search for burna boy on youtube', 'make it fullscreen',
+    'please turn down the volume', 'hey orbit, go to github', 'open spotify and play my liked songs'];
+  const asking = ['what is this error?', 'why is the sky blue', 'explain this code', 'how do I make it fullscreen?',
+    'write a haiku about rain', 'is this safe to run?', 'summarise this page', 'what am I looking at'];
+  for (const q of doing) assert.equal(route(q), 'do', q);
+  for (const q of asking) assert.equal(route(q), 'ask', q);
+});

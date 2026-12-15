@@ -14,9 +14,12 @@ small, always-there version for this Hyprland machine, married to the
 - **Sees what you see.** Opening it first screenshots the window you were on (downscaled
   JPEG, only at that moment, never continuously). A thumbnail chip shows what it saw;
   click it (or `Alt+S`) to leave it out.
-- **Ask** (default): fast streamed answers from Groq `qwen/qwen3.8-27b`, which reads the
+- **One box, no modes.** Type a question and Orbit answers; type a request that starts with
+  an action ("play…", "open…", "pause…", "can you close…") and Orbit does it (`route()` in
+  `server.mjs`; tested in `test/server.test.mjs`).
+- **Answers**: fast streamed answers from Groq `qwen/qwen3.8-27b`, which reads the
   screenshot. Multi-turn, optional web search with `[n]` citations (`Alt+W`).
-- **Do** (`Tab`): tell Orbit to do something. The goal goes to
+- **Actions**: the request goes to
   `fastagent.py run --stream` (planner → per-step allowlist validation → executor with
   focus guards and snapshot/restore, browser steps over CDP on your daily Chromium).
   The pill shrinks to a status bar showing each step live, hands focus back to your
@@ -53,8 +56,8 @@ hl.bind(mainMod .. " + O", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby
 | Key (pill open) | Action |
 |---|---|
 | `Enter` | ask / do |
-| `Tab` | switch Ask ↔ Do |
 | `Esc` | stop answer → clear input → back to idle (focus returns to your window) |
+| click elsewhere | back to idle (focus stays where you clicked) |
 | `Alt+S` | include / leave out the screenshot |
 | `Alt+W` | toggle web search |
 | `Ctrl+L` | new conversation |
