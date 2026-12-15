@@ -19,12 +19,18 @@ small, always-there version for this Hyprland machine, married to the
   `server.mjs`; tested in `test/server.test.mjs`).
 - **Answers**: fast streamed answers from Groq `qwen/qwen3.8-27b`, which reads the
   screenshot. Multi-turn, optional web search with `[n]` citations (`Alt+W`).
-- **Actions**: the request goes to
-  `fastagent.py run --stream` (planner → per-step allowlist validation → executor with
-  focus guards and snapshot/restore, browser steps over CDP on your daily Chromium).
-  The pill shrinks to a status bar showing each step live, hands focus back to your
-  window so the agent can work, then says **Done in Xs**. Click the bar to stop a running
-  task; a failure stays until clicked and opens with the log.
+- **Actions**: an agent loop (`agent.mjs`): the model calls one tool, sees the result (numbered
+  page elements on screen first, media state, errors, screenshots), and decides the next step,
+  so it can recover from a wrong click or an unexpected page. Hands are `agent_bridge.py` on the
+  fastd harness (CDP, virtual keyboard, Hyprland IPC). A done-gate checks media goals ("play…",
+  "…fullscreen", "pause…") against the real player state before accepting "done". The agent
+  works in its own tab and never in whichever tab you have in front; codes and email addresses
+  in window and tab titles are masked before they reach the model. The pill shrinks to a status
+  capsule showing each step ("Clicking “KUU KUU (Official Lyric Video)”"), then the agent's own
+  summary. Click it to stop.
+- **Agent model**: with `~/.config/orbit-baby/openrouter_key` present, Meta Muse Ember
+  (`meta/muse-ember-1.1:free`, tools + vision) on OpenRouter; otherwise the Groq model, whose
+  free tier (≈8k input tokens/min) allows only a few agent turns a minute.
 
 The orb is a canvas sphere of drifting light (violet, lagoon, rose) whose mood is its state:
 slow drift idle, a ring when it looks at your screen, faster swirl thinking, pulses as words

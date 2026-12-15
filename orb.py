@@ -197,7 +197,7 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.box.add_css_class("capsule")
         self.text.set_visible(True)
         self.area.set_size_request(self.WORK_ORB, 56)
-        self.box.set_size_request(380, 56)
+        self.box.set_size_request(420, 56)
         status = task.get("status")
         steps = task.get("steps") or []
         last = steps[-1]["label"] if steps else None
@@ -205,11 +205,18 @@ class OrbWindow(Gtk.ApplicationWindow):
             "planning": "Working out the steps…",
             "running": (last[:1].upper() + last[1:] + "…") if last else "Starting…",
             "failing": "Something went wrong, undoing…",
-            "done": f"Done in {task.get('total_s', '?')} s",
-            "failed": "Couldn't finish. Click for details.",
-            "stopped": "Stopped. Click for details.",
+            "done": task.get("summary") or f"Done in {task.get('total_s', '?')} s",
+            "failed": task.get("error") or "Couldn't finish.",
+            "stopped": "Stopped.",
         }.get(status, status or "")
-        self.now.set_text(now); self.goal.set_text(task.get("goal", ""))
+        sub = task.get("goal", "")
+        if status == "done":
+            sub = f"Done in {task.get('total_s', '?')} s · {sub}"
+        elif status in ("failed", "stopped"):
+            sub = "Click to see what happened"
+        if task.get("waiting") and status in ("planning", "running"):
+            now = f"Waiting for the model ({task['waiting']} s)…"
+        self.now.set_text(now); self.goal.set_text(sub)
         bad = status in ("failed", "stopped")
         (self.box.add_css_class if bad else self.box.remove_css_class)("bad")
         self.set_tooltip_text({"done": "Dismiss", "failed": "Show what happened", "stopped": "Show what happened"}.get(status, "Click to stop"))

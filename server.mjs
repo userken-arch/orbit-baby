@@ -17,12 +17,22 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
+import { createBridge, runAgent, makeLLM } from './agent.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';
 const BASE_URL = (process.env.ORBIT_BABY_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
 const MODEL = process.env.ORBIT_BABY_MODEL || 'qwen/qwen3.8-27b';
+// The agent ("do") can use its own provider. With ~/.config/orbit-baby/openrouter_key present it
+// uses Meta Muse Ember on OpenRouter (free, tools + vision, far higher limits than Groq's free tier).
+const OPENROUTER_KEY_FILE = join(homedir(), '.config/orbit-baby/openrouter_key');
+const readKey = (f) => { try { return readFileSync(f, 'utf8').trim().split(/\s+/)[0]; } catch { return ''; } };
+const useOpenRouter = () => !process.env.ORBIT_BABY_AGENT_BASE_URL && existsSync(OPENROUTER_KEY_FILE);
+const agentConfig = () => useOpenRouter()
+  ? { baseUrl: 'https://openrouter.ai/api/v1', model: process.env.ORBIT_BABY_AGENT_MODEL || 'meta/muse-ember-1.1:free', key: readKey(OPENROUTER_KEY_FILE) }
+  : { baseUrl: (process.env.ORBIT_BABY_AGENT_BASE_URL || BASE_URL).replace(/\/$/, ''), model: process.env.ORBIT_BABY_AGENT_MODEL || MODEL,
+      key: (process.env.ORBIT_BABY_AGENT_API_KEY || '').trim() || apiKey() };
 const PROFILE = join(homedir(), '.local/share/orbit-baby/profile');
 
 // Window geometry (logical px). The pill window grows upward when an answer arrives.
@@ -322,7 +332,6 @@ const LAYER_SHELL_LIB = ['/usr/lib/libgtk4-layer-shell.so', '/usr/lib64/libgtk4-
 const CAPTURE_MAX_W = 1280;
 
 // "Do" tasks are handed to the fastagent harness (planner + validated, focus-guarded executor).
-const FASTAGENT = process.env.ORBIT_BABY_FASTAGENT || join(homedir(), 'Projects/tmp/fastd/fastagent.py');
 const CDP_BASE = process.env.ORBIT_BABY_CDP_BASE || 'http://127.0.0.1:9222';
 
 // mode: 'idle' = small dimmed pill that never takes focus; 'open' = expanded, focused, sees your window.
@@ -336,7 +345,7 @@ function publicState() {
   const c = state.capture;
   const t = state.task;
   return { mode: state.mode, capture: c ? { title: c.title, class: c.class, at: c.at, w: c.w, h: c.h } : null,
-           task: t ? { goal: t.goal, status: t.status, steps: t.steps, error: t.error, total_s: t.total_s, log: t.log.slice(-40) } : null };
+           task: t ? { goal: t.goal, waiting: t.waiting || 0, status: t.status, steps: t.steps.map(({ result, ...x }) => x), error: t.error, summary: t.summary, total_s: t.total_s, log: t.log.slice(-40) } : null };
 }
 
 export const luaStr = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\x00-\x1f]/g, ' ') + '"';
@@ -483,46 +492,44 @@ export function parseFastagentLine(line, task) {
   else if (/\] FAILED/.test(line)) task.status = 'failing';
 }
 
+const bridge = createBridge({ ORBIT_BABY_CDP_BASE: CDP_BASE });
+process.on('exit', () => bridge.close());
+
 async function runTask(goal) {
   if (state.proc) throw new Error('a task is already running');
   const t0 = Date.now();
-  state.task = { goal, status: 'planning', steps: [], log: [], error: null, total_s: null };
-  // Get out of the way: slim status bar, no focus, hand focus back to the window you were on.
+  const ctrl = new AbortController();
+  state.proc = ctrl;
+  state.task = { goal, status: 'planning', steps: [], log: [], error: null, summary: null, total_s: null };
+  // Get out of the way: status capsule, hand focus back to the window you were on.
   state.mode = 'working'; broadcast();
   await park();
   await refocusPrev();
 
-  const proc = spawn('python3', [FASTAGENT, 'run', '--stream', goal], {
-    cwd: dirname(FASTAGENT), env: { ...process.env, CDP_BASE }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
-  });
-  state.proc = proc;
-  let buf = '';
-  const onData = (d) => {
-    buf += d; let nl;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trimEnd(); buf = buf.slice(nl + 1);
-      if (!line) continue;
-      state.task.log.push(line); if (state.task.log.length > 200) state.task.log.shift();
-      parseFastagentLine(line, state.task);
-      broadcast();
-    }
-  };
-  proc.stdout.setEncoding('utf8').on('data', onData);
-  proc.stderr.setEncoding('utf8').on('data', onData);
-  proc.on('close', (code, signal) => {
-    state.proc = null;
-    const t = state.task;
-    if (signal) { t.status = 'stopped'; t.error = 'Stopped.'; }
-    else if (t.status !== 'done') { t.status = 'failed'; t.error ??= `fastagent exited with code ${code}`; }
-    t.total_s ??= Math.round((Date.now() - t0) / 100) / 10;
+  const t = state.task;
+  const onStep = (st) => {
+    const prev = t.steps.findIndex((x) => x.i === st.i);
+    if (prev >= 0) t.steps[prev] = st; else t.steps.push(st);
+    t.status = 'running';
+    if (!st.running) t.log.push(`${st.ok ? '✓' : '✗'} ${st.label}  [${st.tool}${st.ms != null ? ` ${st.ms}ms` : ''}]${st.result ? `\n    ${st.result.replace(/\n/g, '\n    ')}` : ''}`);
     broadcast();
-    if (t.status === 'done') setTimeout(() => { if (state.mode === 'working' && !state.proc) finishTask(); }, 4000);
-  });
+  };
+  let out;
+  try {
+    out = await runAgent({ goal, bridge, llm: makeLLM({ ...agentConfig(), onWait: (sec) => { t.waiting = sec ? Math.round(sec) : 0; broadcast(); } }), capture: state.capture, signal: ctrl.signal, onStep });
+  } catch (e) {
+    out = ctrl.signal.aborted ? { status: 'stopped', error: 'Stopped.' } : { status: 'failed', error: e.message };
+  }
+  state.proc = null;
+  Object.assign(t, out);
+  t.total_s = Math.round((Date.now() - t0) / 100) / 10;
+  broadcast();
+  if (t.status === 'done') setTimeout(() => { if (state.mode === 'working' && !state.proc) finishTask(); }, 5000);
   return publicState();
 }
 
 async function stopTask() {
-  if (state.proc) { try { process.kill(-state.proc.pid, 'SIGINT'); } catch {} return publicState(); }
+  if (state.proc) { state.proc.abort(); return publicState(); }
   return finishTask();
 }
 
@@ -570,7 +577,7 @@ export function createApp() {
         res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
         return res.end(readFileSync(join(HERE, 'web', file)));
       }
-      if (url.pathname === '/api/health') return json(res, 200, { ok: true, model: MODEL, base: BASE_URL, key: Boolean(apiKey()) });
+      if (url.pathname === '/api/health') { const a = agentConfig(); return json(res, 200, { ok: true, model: MODEL, base: BASE_URL, key: Boolean(apiKey()), agent: { model: a.model, base: a.baseUrl, key: Boolean(a.key) } }); }
       if (url.pathname === '/api/ask' && req.method === 'POST') return await ask(req, res);
       if (url.pathname === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -592,7 +599,8 @@ export function createApp() {
       if (url.pathname === '/api/do' && req.method === 'POST') {
         const { goal } = JSON.parse(await readBody(req) || '{}');
         if (!String(goal || '').trim()) return json(res, 400, { error: 'empty goal' });
-        return json(res, 200, await runTask(String(goal).trim().slice(0, 1000)));
+        runTask(String(goal).trim().slice(0, 1000)).catch((e) => console.error('task:', e.message));
+        return json(res, 200, { started: true });
       }
       if (url.pathname === '/api/stop' && req.method === 'POST') return json(res, 200, await stopTask());
       if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') {

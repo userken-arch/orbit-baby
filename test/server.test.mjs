@@ -90,3 +90,26 @@ test('route: actions go to fastagent, questions get answers', async () => {
   for (const q of doing) assert.equal(route(q), 'do', q);
   for (const q of asking) assert.equal(route(q), 'ask', q);
 });
+
+test('describeCall writes status lines from the call', async () => {
+  const { describeCall } = await import('../agent.mjs');
+  const el = new Map([[16, 'Willy Paul & JZyNo - KUU KUU (Official Lyric Video)']]);
+  assert.equal(describeCall('browser', { action: 'open', url: 'https://www.youtube.com/results?search_query=willy+paul' }), 'Searching youtube.com for “willy paul”');
+  assert.match(describeCall('browser', { action: 'click', id: 16 }, el), /^Clicking “Willy Paul & JZyNo/);
+  assert.equal(describeCall('media', { action: 'fullscreen' }), 'Going fullscreen');
+  assert.equal(describeCall('desktop', { action: 'key', key: 'F11', mods: 'ctrl' }), 'Pressing ctrl+F11');
+});
+
+test('judgeDone: claims are checked against real media state', async () => {
+  const { judgeDone } = await import('../agent.mjs');
+  const playing = { title: 'Mziki', paused: false, fullscreen: false, page_fullscreen: false };
+  const fsPlaying = { ...playing, fullscreen: true, page_fullscreen: true };
+  const paused = { title: 'results', paused: true, fullscreen: false, page_fullscreen: true };
+  assert.match(judgeDone('play me a sauti sol song in full screen', [paused]), /nothing is playing/);
+  assert.match(judgeDone('play me a sauti sol song in full screen', [playing]), /not fullscreen/);
+  assert.equal(judgeDone('play me a sauti sol song in full screen', [fsPlaying]), null);
+  assert.equal(judgeDone('play me a song by willy paul but first pause what\'s playing', [playing]), null);
+  assert.match(judgeDone('pause the music', [playing]), /still playing/);
+  assert.equal(judgeDone('pause the music', [paused]), null);
+  assert.equal(judgeDone('open github', []), null);
+});
