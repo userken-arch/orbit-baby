@@ -240,7 +240,7 @@ async function checkDone(goal, bridge) {
 export function makeLLM({ baseUrl, model, key, onWait = () => {} }) {
   return async (messages, tools, signal) => {
     const openrouter = /openrouter\.ai/.test(baseUrl);
-    const payload = { model, messages, tools, tool_choice: 'required', temperature: 0.2, max_tokens: openrouter ? 2000 : 500 };
+    const payload = { model, messages, tools, tool_choice: openrouter ? 'auto' : 'required', temperature: 0.2, max_tokens: openrouter ? 2000 : 500 };
     if (!openrouter) payload.parallel_tool_calls = false;
     if (/groq\.com/.test(baseUrl) && /qwen/i.test(model)) payload.reasoning_format = 'hidden';
     if (openrouter) payload.reasoning = { effort: 'low', exclude: true };   // each turn is a small decision: favour speed
