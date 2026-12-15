@@ -155,7 +155,7 @@ class OrbWindow(Gtk.ApplicationWindow):
 
         self.orb = Orb()
         self.area = Gtk.DrawingArea()
-        self.area.set_draw_func(lambda _a, cr, w, h: self.orb.draw(cr, min(w, h)))
+        self.area.set_draw_func(self._draw)
         self.now = Gtk.Label(xalign=0, ellipsize=3); self.now.add_css_class("now")
         self.goal = Gtk.Label(xalign=0, ellipsize=3); self.goal.add_css_class("goal")
         self.text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
@@ -175,6 +175,12 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.mode = None
         self.show_idle()
         self.add_tick_callback(self._tick)
+
+    def _draw(self, _area, cr, w, h):
+        # the orb is drawn in a square: centre that square in the area, which is not always square
+        size = min(w, h)
+        cr.translate((w - size) / 2, (h - size) / 2)
+        self.orb.draw(cr, size)
 
     def _hover(self, on):
         self.orb.swell_target = 1.05 if on else 1.0
@@ -198,6 +204,7 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.text.set_visible(True)
         self.area.set_size_request(self.WORK_ORB, 56)
         self.box.set_size_request(420, 56)
+        self.set_default_size(1, 1)        # shrink to the capsule, not the idle surface
         status = task.get("status")
         steps = task.get("steps") or []
         last = steps[-1]["label"] if steps else None

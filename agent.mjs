@@ -72,6 +72,7 @@ const SYSTEM = `You are Orbit: you do things on the user's Linux desktop (Hyprla
 - One tool call per turn. Decide each step from the state you just got back, not from what you expected.
 - Click/type using the numbers from the latest page reading. If something fails, try another way; never repeat a failing call.
 - Something already playing only counts if it is what the user asked for.
+- To show or find information: open a page that has it; once the page text contains the answer, call done with the answer in the summary. Don't scroll or screenshot to double-check.
 - Reuse an open tab of the same site; a search URL (e.g. youtube.com/results?search_query=…) is faster than typing in a search box.
 - To play something: media pause_all first, open it, then check the state says "playing" (else media play). Fullscreen: media fullscreen.
 - Verify the outcome before done. Be quick.
