@@ -289,9 +289,9 @@ async function lua(code) {
 // Chromium derives the Wayland class from the --app URL host (port dropped) + profile name,
 // e.g. "chrome-127.0.0.1__-Default"; --class is ignored on Wayland. Match that exactly.
 const CLASS_RE = /^chrome-127\.0\.0\.1__-Default$/;
-const IDLE_W = 56, IDLE_H = 56;   // idle = just the orb, window clipped to a circle
+const PARK = 'special:orbit-baby';   // hidden workspace where the panel waits while closed
+const LAYER_SHELL_LIB = ['/usr/lib/libgtk4-layer-shell.so', '/usr/lib64/libgtk4-layer-shell.so'].find((p) => existsSync(p));
 const CAPTURE_MAX_W = 1280;
-const WORK_W = 380;
 
 // "Do" tasks are handed to the fastagent harness (planner + validated, focus-guarded executor).
 const FASTAGENT = process.env.ORBIT_BABY_FASTAGENT || join(homedir(), 'Projects/tmp/fastd/fastagent.py');
@@ -331,17 +331,48 @@ async function place(w, h) {
   await lua(forPill(`hl.dispatch(hl.dsp.window.resize({ x = ${g.w}, y = ${g.h}, window = w })) hl.dispatch(hl.dsp.window.move({ x = ${g.x}, y = ${g.y}, window = w })) hl.dispatch(hl.dsp.window.set_prop({ prop = "rounding", value = "${r}", window = w }))`));
   return g;
 }
-const setNoFocus = (on) => lua(forPill(`hl.dispatch(hl.dsp.window.set_prop({ prop = "no_focus", value = "${on ? 1 : 0}", window = w }))`));
+// Older runtime rules (from earlier builds, alive until Hyprland reloads) may have pinned the
+// window or set no_focus; pinned windows can't change workspace, so clear both explicitly.
+const unstick = () => lua(forPill('hl.dispatch(hl.dsp.window.pin({ action = "disable", window = w })) hl.dispatch(hl.dsp.window.set_prop({ prop = "no_focus", value = "0", window = w }))'));
+const park = () => lua(forPill(`hl.dispatch(hl.dsp.window.move({ workspace = ${luaStr(PARK)}, follow = false, window = w }))`));
+async function unpark() {
+  const m = (await hyprJSON('monitors')).find((x) => x.focused);
+  await lua(forPill(`hl.dispatch(hl.dsp.window.move({ workspace = ${m.activeWorkspace.id}, follow = false, window = w }))`));
+}
+const refocusPrev = () => {
+  const p = state.prev;
+  return p ? lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {}) : null;
+};
 
+// The orb itself is a layer-shell surface (orb.py): clickable, never takes keyboard focus.
+let orbProc = null;
+function ensureOrb() {
+  if (orbProc && orbProc.exitCode === null) return;
+  orbProc = spawn('python3', ['-I', join(HERE, 'orb.py')], {
+    env: { ...process.env, ORBIT_BABY_PORT: String(PORT), ...(LAYER_SHELL_LIB ? { LD_PRELOAD: LAYER_SHELL_LIB } : {}) },
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  orbProc.on('exit', (code) => { console.error(`orb.py exited (${code})`); });
+}
+process.on('exit', () => { try { orbProc?.kill(); } catch {} });
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
+
+// The typing panel is a Chromium app window that waits, parked, on a hidden workspace.
 async function ensureWindow() {
+  ensureOrb();
   if (await pillWindow()) return;
-  const g = await geometry(IDLE_W, IDLE_H);
-  // Idle pill: floating, on every workspace, never steals focus (follow_mouse-safe), no shadow.
-  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = ${luaStr(CLASS_RE.source)} }, float = true, pin = true, no_focus = true, no_initial_focus = true, no_shadow = true, border_size = 0, rounding = 28, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}" })`);
+  const g = await geometry(WIN_W, PILL_H);
+  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = ${luaStr(CLASS_RE.source)} }, float = true, pin = false, no_focus = false, no_initial_focus = true, no_shadow = true, border_size = 0, rounding = 32, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}", workspace = ${luaStr(PARK + ' silent')} })`);
   mkdirSync(PROFILE, { recursive: true }); chmodSync(PROFILE, 0o700);
   const cmd = `chromium --user-data-dir=${PROFILE} --app=http://${HOST}:${PORT}/ --no-first-run --no-default-browser-check --disable-extensions`;
   await lua(`hl.dispatch(hl.dsp.exec_cmd(${luaStr(cmd)}))`);
-  for (let i = 0; i < 80 && !(await pillWindow()); i++) await new Promise((r) => setTimeout(r, 100));
+  // The rule opens it parked; still verify, since a move sent before the window maps is lost.
+  for (let i = 0; i < 80; i++) {
+    const w = await pillWindow();
+    if (w && w.workspace?.name === PARK) break;
+    if (w) { if (w.pinned) await unstick(); await park(); }
+    await new Promise((r) => setTimeout(r, 100));
+  }
   state.mode = 'idle';
 }
 
@@ -379,22 +410,27 @@ async function open() {
   if (state.mode !== 'open') {
     await captureTarget();          // look first, while your window is still the one in focus
     state.mode = 'open';
-    await setNoFocus(false);
-    await place(WIN_W, PILL_H);
     broadcast();
+    await unpark();
+    await place(WIN_W, PILL_H);
   }
-  await lua(forPill('hl.dispatch(hl.dsp.focus({ window = w }))'));
+  // Focus can be lost if sent while the window is still arriving from the parked workspace: confirm.
+  for (let i = 0; i < 10; i++) {
+    await lua(forPill('hl.dispatch(hl.dsp.focus({ window = w }))'));
+    const a = await hyprJSON('activewindow').catch(() => ({}));
+    if (CLASS_RE.test(a.class || '')) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
   return publicState();
 }
 
 async function close() {
+  const pw = await pillWindow(); if (pw?.pinned) await unstick();
   if (state.mode === 'idle' || state.mode === 'working') return publicState();
   state.mode = 'idle';
   broadcast();
-  await place(IDLE_W, IDLE_H);
-  await setNoFocus(true);
-  const p = state.prev;
-  if (p) await lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {});
+  await park();
+  await refocusPrev();
   return publicState();
 }
 
@@ -425,10 +461,8 @@ async function runTask(goal) {
   state.task = { goal, status: 'planning', steps: [], log: [], error: null, total_s: null };
   // Get out of the way: slim status bar, no focus, hand focus back to the window you were on.
   state.mode = 'working'; broadcast();
-  await place(WORK_W, IDLE_H);
-  await setNoFocus(true);
-  const p = state.prev;
-  if (p) await lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {});
+  await park();
+  await refocusPrev();
 
   const proc = spawn('python3', [FASTAGENT, 'run', '--stream', goal], {
     cwd: dirname(FASTAGENT), env: { ...process.env, CDP_BASE }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
@@ -469,7 +503,6 @@ async function finishTask(show = false) {
   if (state.proc) return publicState();
   if (show) { state.mode = 'idle'; return open(); }
   state.mode = 'idle'; broadcast();
-  await place(IDLE_W, IDLE_H);
   return publicState();
 }
 

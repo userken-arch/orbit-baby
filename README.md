@@ -6,9 +6,11 @@
 small, always-there version for this Hyprland machine, married to the
 [fastagent](../Projects/tmp/fastd) computer-use harness:
 
-- **Always there, never in the way.** A small living orb (56 px, window clipped to a circle) pinned bottom-centre on every
-  workspace. It can't take keyboard focus (Hyprland `no_focus`, safe with `follow_mouse = 1`)
-  until you click it or press the hotkey.
+- **Always there, never in the way.** A small living orb bottom-centre on every workspace,
+  drawn by `orb.py` as a Wayland layer-shell surface (like waybar): clickable, round and
+  transparent, and it can never take keyboard focus, even with `follow_mouse = 1`.
+  The typing panel is a Chromium app window parked on the hidden `special:orbit-baby`
+  workspace; clicking the orb (or the hotkey) brings it up with focus, Esc parks it again.
 - **Sees what you see.** Opening it first screenshots the window you were on (downscaled
   JPEG, only at that moment, never continuously). A thumbnail chip shows what it saw;
   click it (or `Alt+S`) to leave it out.
@@ -26,7 +28,11 @@ slow drift idle, a ring when it looks at your screen, faster swirl thinking, pul
 arrive, an orbiting moon while doing a task, ember tint on errors. Colours come from the
 desktop (navy night, violet borders). The capsule layout started from the search pill on
 [stream.kenwafula.cv](https://stream.kenwafula.cv).
-Zero dependencies: one Node server (`server.mjs`) + one page (`web/index.html`).
+No npm dependencies: a Node server (`server.mjs`), the panel page (`web/index.html`) and the
+orb (`orb.py`, Python + GTK4 + gtk4-layer-shell, all from Arch packages).
+
+Why not a plain window for the orb: Hyprland's `no_focus` also blocks clicks, and without it
+`follow_mouse = 1` hands the keyboard to the orb whenever the cursor crosses it.
 
 ## Run
 
@@ -78,8 +84,8 @@ the three above for working web mode.
 
 ```
 bin/orbit-baby ──curl──▶ server.mjs (127.0.0.1:7474)
-                          ├─ /api/start   float+pin+no_focus rule, exec chromium --app (idle pill)
-                          ├─ /api/toggle  open: capture target window → expand → focus; close: shrink → refocus
+                          ├─ /api/start   spawn orb.py (layer shell); launch panel parked on special:orbit-baby
+                          ├─ /api/toggle  open: capture target window → unpark → focus; close: park → refocus
                           ├─ /api/events  SSE: {mode: idle|open|working, capture, task}
                           ├─ /api/ask     NDJSON: status | notice | sources | delta | done | error
                           ├─ /api/do      spawn fastagent.py run --stream, parse steps → SSE
