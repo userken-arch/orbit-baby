@@ -5,7 +5,7 @@
 #   orbit-baby stop     close the pill and stop the server
 # hyprland.lua:
 #   hl.exec_once("~/Projects/orbit-baby/bin/orbit-baby start")      -- or your autostart
-#   hl.bind(mainMod .. " + SPACE", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby"))
+#   hl.bind(mainMod .. " + O", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby"))
 set -euo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 PORT="${ORBIT_BABY_PORT:-7474}"

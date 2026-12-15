@@ -38,7 +38,7 @@ In `~/.config/hypr/hyprland.lua`:
 
 ```lua
 hl.exec_once("~/Projects/orbit-baby/bin/orbit-baby start")
-hl.bind(mainMod .. " + SPACE", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby"))
+hl.bind(mainMod .. " + O", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby"))
 ```
 
 | Key (pill open) | Action |
