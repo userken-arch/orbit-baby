@@ -21,11 +21,58 @@
     color: var(--page-paper);
     font: 14px/1.55 "Inter", system-ui, sans-serif;
     display: flex; flex-direction: column; justify-content: flex-end;
-    padding: 18px; gap: 10px; overflow: hidden;
-    -webkit-font-smoothing: antialiased;
+    overflow: hidden; -webkit-font-smoothing: antialiased;
+    user-select: none;
   }
 
-  /* ---------- results sheet (rises above the pill) ---------- */
+  /* ================= IDLE: a quiet little pill ================= */
+  .idle {
+    height: 100%; width: 100%;
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    border: 0; cursor: pointer; padding: 0 14px;
+    border-radius: 999px;
+    background: rgba(17, 17, 16, .92);
+    box-shadow: inset 0 0 0 1px rgba(241, 239, 232, .14);
+    color: var(--page-muted); font: 500 12.5px "Inter", system-ui, sans-serif;
+    opacity: .78; transition: opacity .2s ease, box-shadow .2s ease, color .2s ease;
+  }
+  .idle:hover { opacity: 1; color: var(--page-paper); box-shadow: inset 0 0 0 1px rgba(223, 255, 0, .45); }
+  .idle .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--page-signal); box-shadow: 0 0 8px rgba(223,255,0,.6); animation: breathe 3.2s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: .35; box-shadow: none; } }
+  .idle kbd { margin-left: 2px; }
+  body:not([data-mode="idle"]) .idle { display: none; }
+  body:not([data-mode="open"]) .open { display: none; }
+  body:not([data-mode="working"]) .work { display: none; }
+
+  /* ================= WORKING: slim status bar while fastagent acts ================= */
+  .work {
+    height: 100%; width: 100%; display: flex; align-items: center; gap: 10px;
+    border: 0; cursor: pointer; padding: 0 6px 0 14px; border-radius: 999px;
+    background: rgba(17, 17, 16, .95); box-shadow: inset 0 0 0 1px rgba(223, 255, 0, .45);
+    color: var(--page-paper); font: 500 12.5px "Inter", system-ui, sans-serif; text-align: left;
+  }
+  .work .spin { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto;
+                border: 2px solid rgba(223,255,0,.25); border-top-color: var(--page-signal); animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .work[data-status="done"] .spin { animation: none; border-color: var(--page-signal); background: var(--page-signal); }
+  .work[data-status="failed"] .spin, .work[data-status="stopped"] .spin { animation: none; border-color: #ff8a7a; background: #ff8a7a; }
+  .work[data-status="failed"], .work[data-status="stopped"] { box-shadow: inset 0 0 0 1px rgba(255, 138, 122, .55); }
+  .work .txt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .work .txt b { color: var(--page-signal); font-weight: 600; }
+  .work .act { padding: 4px 10px; border-radius: 999px; background: rgba(241,239,232,.08); color: var(--page-muted); font-size: 11.5px; flex: 0 0 auto; }
+  .work:hover .act { background: rgba(223,255,0,.18); color: var(--page-signal); }
+
+  /* Ask / Do switch */
+  .modesw { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--page-line); background: none; cursor: pointer;
+            color: var(--page-muted); font: 600 11.5px "Inter", system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; flex: 0 0 auto; }
+  .modesw:hover { color: var(--page-paper); }
+  body[data-intent="do"] .modesw { background: var(--page-signal); color: var(--page-ink); border-color: var(--page-signal); }
+  body[data-intent="do"] .see, body[data-intent="do"] #web { display: none; }
+  .log { margin: 6px 0 0; font: 11px/1.5 ui-monospace, monospace; color: var(--page-muted); white-space: pre-wrap; max-height: 220px; overflow: auto; }
+
+  /* ================= OPEN ================= */
+  .open { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; padding: 18px; user-select: text; }
+
   .sheet {
     flex: 0 1 auto; min-height: 0;
     overflow-y: auto; overscroll-behavior: contain;
@@ -43,6 +90,7 @@
   .turn + .turn { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--page-line); }
   .q { color: var(--page-muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; margin-bottom: 6px; display: flex; gap: 8px; align-items: baseline; }
   .q::before { content: "⌕"; color: var(--page-signal); }
+  .q .eye { color: var(--page-signal); font-weight: 500; font-size: 11px; }
   .notice { color: #e8c46a; font-size: 11.5px; margin-bottom: 6px; }
   .notice:empty { display: none; }
   .status { color: var(--page-muted); font-size: 12px; font-style: italic; }
@@ -60,19 +108,21 @@
           border-radius: 999px; background: rgba(223,255,0,.14); color: var(--page-signal) !important;
           font-size: 10.5px; font-weight: 700; vertical-align: 1px; text-decoration: none !important; }
   .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .sources:empty { display: none; }
   .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 4px 10px; border-radius: 999px;
           border: 1px solid var(--page-line); color: var(--page-paper); text-decoration: none; font-size: 11.5px;
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: border-color .15s, background-color .15s; }
   .chip b { color: var(--page-signal); font-weight: 700; }
   .chip:hover { border-color: rgba(223,255,0,.52); background: rgba(223,255,0,.06); }
   .meta { margin-top: 8px; color: var(--page-muted); font-size: 11px; }
+  .meta:empty { display: none; }
   .caret { display: inline-block; width: 7px; height: 14px; background: var(--page-signal); vertical-align: -2px; margin-left: 2px; animation: blink 1s steps(2) infinite; border-radius: 2px; }
   @keyframes blink { 50% { opacity: 0; } }
 
-  /* ---------- the pill (ReelStream .search-dock__pill) ---------- */
+  /* the pill (ReelStream .search-dock__pill) */
   .pill {
     flex: 0 0 48px; height: 48px;
-    display: flex; align-items: center; gap: 12px;
+    display: flex; align-items: center; gap: 10px;
     padding: 0 8px 0 18px;
     border-radius: 999px;
     border: 1px solid rgba(241, 239, 232, .20);
@@ -99,53 +149,132 @@
     border-radius: 999px; border: 0; cursor: pointer; flex: 0 0 auto;
     background: rgba(241, 239, 232, .08); color: var(--page-paper);
     font: 600 12px "Inter", system-ui, sans-serif;
-    transition: background-color .15s ease, color .15s ease;
+    transition: background-color .15s ease, color .15s ease, opacity .15s ease;
   }
   .btn:hover { background: rgba(223, 255, 0, .18); color: var(--page-signal); }
   .btn[hidden] { display: none; }
   .btn[aria-pressed="true"] { background: rgba(223, 255, 0, .18); color: var(--page-signal); }
   .btn svg { width: 14px; height: 14px; }
+
+  /* "seeing" chip: thumbnail of the window it looked at */
+  .see { padding: 0 10px 0 3px; max-width: 190px; }
+  .see img { width: 38px; height: 24px; object-fit: cover; object-position: top; border-radius: 999px; flex: 0 0 auto; }
+  .see span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .see[aria-pressed="false"] { opacity: .45; }
+  .see[aria-pressed="false"] img { filter: grayscale(1); }
+
   kbd {
     padding: 3px 8px; border-radius: 999px; border: 1px solid var(--page-line);
-    font: 12px "Inter", system-ui, sans-serif; color: var(--page-muted); flex: 0 0 auto;
+    font: 11.5px "Inter", system-ui, sans-serif; color: var(--page-muted); flex: 0 0 auto;
   }
 </style>
 </head>
-<body>
-  <section class="sheet" id="sheet" role="log" aria-live="polite" aria-label="Answers" hidden></section>
+<body data-mode="idle">
+  <!-- idle: never takes keyboard focus (Hyprland no_focus); click or Super+Space to open -->
+  <button class="idle" id="idle" type="button" title="Ask about what's on screen">
+    <span class="dot" aria-hidden="true"></span> Ask Orbit <kbd>Super Space</kbd>
+  </button>
 
-  <div class="pill" id="pill">
-    <span class="icon" aria-hidden="true">⌕</span>
-    <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Ask Orbit Baby"
-           placeholder="Ask anything…">
-    <button class="btn" id="web" type="button" aria-pressed="false" title="Ground answer in a live web search (Alt+W)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>
-      Web
-    </button>
-    <button class="btn" id="clear" type="button" title="New conversation (Ctrl+L)" aria-label="New conversation" hidden>×</button>
-    <kbd id="hint">Esc</kbd>
+  <!-- working: fastagent is acting on your screen; click to stop / see details -->
+  <button class="work" id="work" type="button"><span class="spin" aria-hidden="true"></span><span class="txt" id="workTxt"></span><span class="act" id="workAct">Stop</span></button>
+
+  <div class="open">
+    <section class="sheet" id="sheet" role="log" aria-live="polite" aria-label="Answers" hidden></section>
+    <div class="pill" id="pill">
+      <span class="icon" aria-hidden="true">⌕</span>
+      <button class="modesw" id="modesw" type="button" title="Ask a question, or tell Orbit to Do something on your computer (Tab)">Ask</button>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Ask Orbit Baby" placeholder="Ask about this, or anything…">
+      <button class="btn see" id="see" type="button" aria-pressed="true" title="Orbit sees this window. Click to toggle (Alt+S)" hidden>
+        <img id="thumb" alt=""><span id="seeLabel"></span>
+      </button>
+      <button class="btn" id="web" type="button" aria-pressed="false" title="Ground answer in a live web search (Alt+W)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>
+        Web
+      </button>
+      <button class="btn" id="clear" type="button" title="New conversation (Ctrl+L)" aria-label="New conversation" hidden>×</button>
+      <kbd>Esc</kbd>
+    </div>
   </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const sheet = $('sheet'), input = $('q'), pill = $('pill'), webBtn = $('web'), clearBtn = $('clear');
+const seeBtn = $('see'), thumb = $('thumb'), seeLabel = $('seeLabel');
+const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+
 let history = [];          // [{role, content}] — sliding window sent to the server
 let controller = null;     // AbortController of the in-flight answer
 let web = localStorage.getItem('orbit-baby-web') === '1';
+let see = false, capture = null, mode = 'idle', intent = 'ask', shownTask = null;
+const PLACEHOLDER = { ask: 'Ask about this, or anything…', do: 'Tell Orbit what to do…  e.g. pause all music, open my homelab repo' };
+function setIntent(i) { intent = i; document.body.dataset.intent = i; $('modesw').textContent = i === 'do' ? 'Do' : 'Ask'; input.placeholder = PLACEHOLDER[i]; }
+setIntent('ask');
+
+function renderWork(t) {
+  if (!t) return;
+  const w = $('work'); w.dataset.status = t.status;
+  const last = t.steps[t.steps.length - 1];
+  const txt = t.status === 'planning' ? `<b>Planning</b> · ${esc(t.goal)}`
+    : t.status === 'running' || t.status === 'failing' ? `<b>Step ${last ? last.i : 1}</b> · ${esc(last ? last.label : '…')} — ${esc(t.goal)}`
+    : t.status === 'done' ? `<b>Done</b> in ${t.total_s ?? '?'}s · ${t.steps.length} step${t.steps.length === 1 ? "" : "s"} — ${esc(t.goal)}`
+    : `<b>${t.status === 'stopped' ? 'Stopped' : 'Failed'}</b> · ${esc(t.error || '')}`;
+  $('workTxt').innerHTML = txt;
+  $('workAct').textContent = ['done', 'failed', 'stopped'].includes(t.status) ? (t.status === 'done' ? 'OK' : 'Details') : 'Stop';
+}
+function showTaskLog(t) {
+  const turn = document.createElement('article'); turn.className = 'turn';
+  turn.innerHTML = `<div class="q"><span class="text"></span></div><div class="a"></div><pre class="log"></pre>`;
+  turn.querySelector('.q .text').textContent = `Do: ${t.goal}`;
+  turn.querySelector('.a').innerHTML = `<div class="err">${esc(t.error || t.status)}</div>`;
+  turn.querySelector('.log').textContent = t.log.join('\n');
+  sheet.hidden = false; sheet.append(turn); clearBtn.hidden = false;
+}
 
 const setWeb = (on) => { web = on; webBtn.setAttribute('aria-pressed', String(on)); localStorage.setItem('orbit-baby-web', on ? '1' : '0'); };
+const setSee = (on) => { see = on && !!capture; seeBtn.setAttribute('aria-pressed', String(see)); };
 setWeb(web);
 
-// ---------- window sizing: tell the server how tall we want to be ----------
+// ---------- server drives the mode (hotkey, click, Esc) ----------
+function applyState(s) {
+  if (s.mode === 'open' && mode !== 'open') {
+    reset(false);
+    capture = s.capture;
+    seeBtn.hidden = !capture;
+    if (capture) {
+      thumb.src = `/api/capture.jpg?t=${capture.at}`;
+      seeLabel.textContent = capture.title.replace(/\s+[-–—]\s+(Chromium|Google Chrome|Mozilla Firefox)$/, '');
+      seeBtn.title = `Orbit sees: ${capture.title}\nClick to toggle (Alt+S)`;
+    }
+    setSee(true);
+    setIntent('ask');
+    const t = s.task, key = t && `${t.goal}|${t.total_s}`;
+    if (t && ['failed', 'stopped'].includes(t.status) && key !== shownTask) { shownTask = key; showTaskLog(t); }
+  }
+  if (s.mode === 'working') renderWork(s.task);
+  mode = s.mode; document.body.dataset.mode = mode;
+  if (mode === 'open') { lastH = 0; input.focus(); fit(); } else { if (controller) controller.abort(); input.blur(); }
+}
+function connect() {
+  const es = new EventSource('/api/events');
+  es.onmessage = (e) => applyState(JSON.parse(e.data));
+  es.onerror = () => { es.close(); setTimeout(connect, 1000); };
+}
+connect();
+
+$('idle').addEventListener('click', () => post('/api/open'));
+$('work').addEventListener('click', () => post('/api/open'));   // stop if running, else OK / show details
+$('modesw').addEventListener('click', () => { setIntent(intent === 'do' ? 'ask' : 'do'); input.focus(); });
+
+// ---------- window sizing (open mode): tell the server how tall we want to be ----------
 let sizeTimer = 0, lastH = 0;
 function fit() {
+  if (mode !== 'open') return;
   clearTimeout(sizeTimer);
   sizeTimer = setTimeout(() => {
-    const pad = 18 * 2, gap = sheet.hidden ? 0 : 10;
-    const want = Math.ceil(pad + 48 + gap + (sheet.hidden ? 0 : sheet.scrollHeight + 2));
+    const want = Math.ceil(18 * 2 + 48 + (sheet.hidden ? 0 : 10 + sheet.scrollHeight + 2));
     if (Math.abs(want - lastH) < 4) return;
     lastH = want;
-    fetch('/api/size', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ h: want }) }).catch(() => {});
+    post('/api/size', { h: want }).catch(() => {});
   }, 60);
 }
 new ResizeObserver(fit).observe(sheet);
@@ -191,19 +320,21 @@ async function ask(q) {
   if (controller) controller.abort();
   controller = new AbortController();
   const turn = document.createElement('article'); turn.className = 'turn';
-  turn.innerHTML = `<div class="q"></div><div class="notice"></div><div class="status"></div><div class="a"></div><div class="sources"></div><div class="meta"></div>`;
-  turn.querySelector('.q').textContent = q;
-  const notice = turn.querySelector('.notice'), status = turn.querySelector('.status'), ans = turn.querySelector('.a'), srcBox = turn.querySelector('.sources'), meta = turn.querySelector('.meta');
+  turn.innerHTML = `<div class="q"><span class="text"></span></div><div class="notice"></div><div class="status"></div><div class="a"></div><div class="sources"></div><div class="meta"></div>`;
+  turn.querySelector('.q .text').textContent = q;
+  if (see) turn.querySelector('.q').insertAdjacentHTML('beforeend', '<span class="eye">· sees screen</span>');
+  const notice = turn.querySelector('.notice'), status = turn.querySelector('.status'), ans = turn.querySelector('.a'),
+        srcBox = turn.querySelector('.sources'), meta = turn.querySelector('.meta');
   sheet.hidden = false; sheet.append(turn); clearBtn.hidden = false;
   pill.classList.add('busy');
   let text = '', sources = [];
   const render = (live) => { ans.innerHTML = md(text, sources) + (live ? '<span class="caret"></span>' : ''); sheet.scrollTop = sheet.scrollHeight; };
-  status.textContent = web ? 'Searching the web…' : 'Thinking…';
+  status.textContent = web ? 'Searching the web…' : see ? 'Looking at your screen…' : 'Thinking…';
 
   try {
     const r = await fetch('/api/ask', {
       method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ q, web, history: history.slice(-12) }),
+      body: JSON.stringify({ q, web, see, history: history.slice(-12) }),
     });
     const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
     for (;;) {
@@ -217,7 +348,6 @@ async function ask(q) {
         else if (ev.type === 'sources') {
           sources = ev.sources;
           srcBox.innerHTML = sources.map((s, i) => `<a class="chip" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.title)}"><b>${i + 1}</b>${esc(s.domain)}</a>`).join('');
-          status.textContent = 'Thinking…';
         }
         else if (ev.type === 'delta') { status.textContent = ''; text += ev.text; render(true); }
         else if (ev.type === 'error') { status.textContent = ''; ans.innerHTML = `<div class="err">${esc(ev.message)}</div>`; }
@@ -234,28 +364,34 @@ async function ask(q) {
   }
 }
 
-function reset() {
+function reset(focus = true) {
   if (controller) controller.abort();
-  history = []; sheet.replaceChildren(); sheet.hidden = true; clearBtn.hidden = true; fit(); input.focus();
+  history = []; sheet.replaceChildren(); sheet.hidden = true; clearBtn.hidden = true; input.value = '';
+  fit(); if (focus) input.focus();
 }
 
 input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && input.value.trim()) { const q = input.value.trim(); input.value = ''; ask(q); }
+  if (e.key === 'Tab') { e.preventDefault(); setIntent(intent === 'do' ? 'ask' : 'do'); return; }
+  if (e.key === 'Enter' && input.value.trim()) {
+    const q = input.value.trim(); input.value = '';
+    if (intent === 'do') { shownTask = null; post('/api/do', { goal: q }); } else ask(q);
+  }
 });
 document.addEventListener('keydown', (e) => {
+  if (mode !== 'open') return;
   if (e.key === 'Escape') {
     e.preventDefault();
     if (controller) controller.abort();
     else if (input.value) input.value = '';
-    else fetch('/api/hide', { method: 'POST' });
+    else post('/api/close');
   } else if (e.altKey && e.key.toLowerCase() === 'w') { e.preventDefault(); setWeb(!web); }
+  else if (e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); setSee(!see); }
   else if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); reset(); }
   else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && document.activeElement !== input) input.focus();
 });
 webBtn.addEventListener('click', () => { setWeb(!web); input.focus(); });
-clearBtn.addEventListener('click', reset);
-window.addEventListener('focus', () => input.focus());
-input.focus();
+seeBtn.addEventListener('click', () => { setSee(!see); input.focus(); });
+clearBtn.addEventListener('click', () => reset());
 </script>
 </body>
 </html>

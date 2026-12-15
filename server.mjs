@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // orbit-baby — Orbit's pocket-sized offspring.
 // One zero-dependency Node server + one HTML page: a ReelStream-style glass pill
-// docked at the bottom of the screen. Ask anything, optionally ground it in a
-// live DuckDuckGo search (with [n] citations), multi-turn, streamed.
+// that is always docked at the bottom of the screen, never steals focus, and when
+// opened sees the window you were looking at. Ask anything; fast streamed answers.
 //
 //   node server.mjs            # serve on 127.0.0.1:7474
-//   curl -s localhost:7474/api/summon   # toggle the pill (bind this to a key)
+//   curl -s localhost:7474/api/toggle   # open/close the pill (bind this to a key)
 //
 // Env: ORBIT_BABY_PORT, ORBIT_BABY_BASE_URL (OpenAI-compatible, default Groq),
 //      ORBIT_BABY_MODEL, ORBIT_BABY_API_KEY | GROQ_API_KEY | key file (see keyFile()).
@@ -16,6 +16,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import net from 'node:net';
+import { execFile, spawn } from 'node:child_process';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
@@ -202,7 +203,19 @@ async function ask(req, res) {
     if ((t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string')
       messages.push({ role: t.role, content: t.content.slice(0, 6000) });
   }
-  messages.push({ role: 'user', content: q });
+  const cap = body.see ? state.capture : null;
+  if (cap) {
+    messages[0].content += `\n\nThe attached image is a screenshot of the window the user was just looking at: "${cap.title}" (app: ${cap.class}). ` +
+      `Use it whenever the question could be about what is on screen ("this", "here", "what am I looking at", errors, code, pages). ` +
+      `Read text from it carefully; if something is unreadable, say so.`;
+    messages.push({ role: 'user', content: [
+      { type: 'text', text: q },
+      { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${cap.jpeg.toString('base64')}` } },
+    ] });
+    send({ type: 'status', message: 'Looking at your screen…' });
+  } else {
+    messages.push({ role: 'user', content: q });
+  }
 
   const payload = { model: MODEL, messages, stream: true, temperature: 0.4, max_tokens: 1200 };
   if (/groq\.com/.test(BASE_URL) && /qwen/i.test(MODEL)) payload.reasoning_format = 'hidden';
@@ -276,51 +289,192 @@ async function lua(code) {
 // Chromium derives the Wayland class from the --app URL host (port dropped) + profile name,
 // e.g. "chrome-127.0.0.1__-Default"; --class is ignored on Wayland. Match that exactly.
 const CLASS_RE = /^chrome-127\.0\.0\.1__-Default$/;
-const pillWindow = async () => (await hyprJSON('clients')).find((c) => CLASS_RE.test(c.class));
+const IDLE_W = 232, IDLE_H = 40;
+const CAPTURE_MAX_W = 1280;
+const WORK_W = 460;
 
-async function geometry(h) {
+// "Do" tasks are handed to the fastagent harness (planner + validated, focus-guarded executor).
+const FASTAGENT = process.env.ORBIT_BABY_FASTAGENT || join(homedir(), 'Projects/tmp/fastd/fastagent.py');
+const CDP_BASE = process.env.ORBIT_BABY_CDP_BASE || 'http://127.0.0.1:9222';
+
+// mode: 'idle' = small dimmed pill that never takes focus; 'open' = expanded, focused, sees your window.
+export const state = { mode: 'idle', prev: null, capture: null, task: null, proc: null };
+const listeners = new Set();
+function broadcast() {
+  const msg = `data: ${JSON.stringify(publicState())}\n\n`;
+  for (const r of listeners) r.write(msg);
+}
+function publicState() {
+  const c = state.capture;
+  const t = state.task;
+  return { mode: state.mode, capture: c ? { title: c.title, class: c.class, at: c.at, w: c.w, h: c.h } : null,
+           task: t ? { goal: t.goal, status: t.status, steps: t.steps, error: t.error, total_s: t.total_s, log: t.log.slice(-40) } : null };
+}
+
+export const luaStr = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\x00-\x1f]/g, ' ') + '"';
+const pillWindow = async () => (await hyprJSON('clients')).find((c) => CLASS_RE.test(c.class));
+const forPill = (body) => `for _,w in ipairs(hl.get_windows({ class = ${luaStr('chrome-127.0.0.1__-Default')} })) do ${body} end`;
+
+async function geometry(w, h) {
   const mons = await hyprJSON('monitors');
   const m = mons.find((x) => x.focused) || mons[0];
   const scale = m.scale || 1;
   const mw = Math.round(m.width / scale), mh = Math.round(m.height / scale);
   const reserved = m.reserved || [0, 0, 0, 0]; // left, top, right, bottom
-  return { x: m.x + Math.round((mw - WIN_W) / 2), y: m.y + mh - reserved[3] - h - MARGIN_BOTTOM, w: WIN_W, h };
+  return { x: m.x + Math.round((mw - w) / 2), y: m.y + mh - reserved[3] - h - MARGIN_BOTTOM, w, h };
 }
 
-async function registerRule() {
-  const g = await geometry(PILL_H);
-  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = "${CLASS_RE.source.replace(/\\/g, '\\\\')}" }, float = true, pin = true, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}" })`);
+async function place(w, h) {
+  const g = await geometry(w, h);
+  await lua(forPill(`hl.dispatch(hl.dsp.window.resize({ x = ${g.w}, y = ${g.h}, window = w })) hl.dispatch(hl.dsp.window.move({ x = ${g.x}, y = ${g.y}, window = w }))`));
+  return g;
 }
+const setNoFocus = (on) => lua(forPill(`hl.dispatch(hl.dsp.window.set_prop({ prop = "no_focus", value = "${on ? 1 : 0}", window = w }))`));
 
-const forWindow = (w, body) =>
-  `for _,w in ipairs(hl.get_windows({ class = "${w.class.replace(/"/g, '')}" })) do ${body} end`;
-
-async function setHeight(h) {
-  const w = await pillWindow();
-  if (!w) return { ok: false, reason: 'no window' };
-  h = Math.max(PILL_H, Math.min(MAX_H, Math.round(h)));
-  const g = await geometry(h);
-  await lua(forWindow(w, `hl.dispatch(hl.dsp.window.resize({ x = ${g.w}, y = ${g.h}, window = w })) hl.dispatch(hl.dsp.window.move({ x = ${g.x}, y = ${g.y}, window = w }))`));
-  return { ok: true, ...g };
-}
-
-async function summon() {
-  const w = await pillWindow();
-  if (w) { // toggle off
-    await lua(forWindow(w, 'hl.dispatch(hl.dsp.window.kill({ window = w }))'));
-    return { action: 'hidden' };
-  }
-  await registerRule();
+async function ensureWindow() {
+  if (await pillWindow()) return;
+  const g = await geometry(IDLE_W, IDLE_H);
+  // Idle pill: floating, on every workspace, never steals focus (follow_mouse-safe), no shadow.
+  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = ${luaStr(CLASS_RE.source)} }, float = true, pin = true, no_focus = true, no_initial_focus = true, no_shadow = true, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}" })`);
   mkdirSync(PROFILE, { recursive: true }); chmodSync(PROFILE, 0o700);
   const cmd = `chromium --user-data-dir=${PROFILE} --app=http://${HOST}:${PORT}/ --no-first-run --no-default-browser-check --disable-extensions`;
-  await lua(`hl.dispatch(hl.dsp.exec_cmd("${cmd}"))`);
-  return { action: 'shown' };
+  await lua(`hl.dispatch(hl.dsp.exec_cmd(${luaStr(cmd)}))`);
+  for (let i = 0; i < 80 && !(await pillWindow()); i++) await new Promise((r) => setTimeout(r, 100));
+  state.mode = 'idle';
 }
 
-async function hide() {
-  const w = await pillWindow();
-  if (w) await lua(forWindow(w, 'hl.dispatch(hl.dsp.window.kill({ window = w }))'));
-  return { action: 'hidden' };
+// The window you were looking at: most recently focused visible window that is not the pill.
+export function pickTarget(clients, monitors) {
+  const visible = new Set(monitors.map((m) => m.activeWorkspace?.id));
+  return clients
+    .filter((c) => !CLASS_RE.test(c.class) && c.mapped !== false && !c.hidden && visible.has(c.workspace?.id))
+    .sort((a, b) => (a.focusHistoryID ?? 99) - (b.focusHistoryID ?? 99))[0] || null;
+}
+
+function grimJPEG(x, y, w, h) {
+  const scale = Math.min(1, CAPTURE_MAX_W / w);
+  return new Promise((resolve, reject) => {
+    execFile('grim', ['-g', `${x},${y} ${w}x${h}`, '-s', scale.toFixed(3), '-t', 'jpeg', '-q', '72', '-'],
+      { encoding: 'buffer', maxBuffer: 16 << 20, timeout: 4000 },
+      (err, out) => (err ? reject(err) : resolve(out)));
+  });
+}
+
+async function captureTarget() {
+  const [clients, monitors] = await Promise.all([hyprJSON('clients'), hyprJSON('monitors')]);
+  const t = pickTarget(clients, monitors);
+  state.prev = t ? { class: t.class, title: t.title } : null;
+  state.capture = null;
+  if (!t) return;
+  try {
+    const [x, y] = t.at, [w, h] = t.size;
+    state.capture = { jpeg: await grimJPEG(x, y, w, h), title: t.title, class: t.class, at: Date.now(), w, h };
+  } catch (e) { console.error('capture failed:', e.message); }
+}
+
+async function open() {
+  await ensureWindow();
+  if (state.mode !== 'open') {
+    await captureTarget();          // look first, while your window is still the one in focus
+    state.mode = 'open';
+    await setNoFocus(false);
+    await place(WIN_W, PILL_H);
+    broadcast();
+  }
+  await lua(forPill('hl.dispatch(hl.dsp.focus({ window = w }))'));
+  return publicState();
+}
+
+async function close() {
+  if (state.mode === 'idle' || state.mode === 'working') return publicState();
+  state.mode = 'idle';
+  broadcast();
+  await place(IDLE_W, IDLE_H);
+  await setNoFocus(true);
+  const p = state.prev;
+  if (p) await lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {});
+  return publicState();
+}
+
+async function toggle() {
+  await ensureWindow();
+  if (state.mode === 'working') return publicState();
+  return state.mode === 'open' ? close() : open();
+}
+
+// ---- Do: run a goal through fastagent, pill shrinks to a status bar while it works ----
+const human = (d) => d.replace(/^browser_/, '').replace(/^atspi_/, '').replace(/^vk_/, '').replace(/_/g, ' ');
+
+export function parseFastagentLine(line, task) {
+  let m;
+  if ((m = line.match(/^\[fastagent[\w-]*\] \[(\d+)\] (\S+) ok \(([\d.]+)s\)/))) {
+    task.steps.push({ i: Number(m[1]) + 1, do: m[2], label: human(m[2]), s: Number(m[3]) });
+    task.status = 'running';
+  } else if (/^RUN PASS/.test(line)) task.status = 'done';
+  else if ((m = line.match(/^(?:STREAM RUN FAILED|RUN FAILED):\s*(.*)$/))) { task.status = 'failed'; task.error = m[1].slice(0, 300); }
+  else if ((m = line.match(/total_s=([\d.]+)/))) task.total_s = Number(m[1]);
+  else if ((m = line.match(/^(\w*Error|AssertionError): (.*)$/))) { task.error ??= `${m[1]}: ${m[2]}`.slice(0, 300); }
+  else if (/\] FAILED/.test(line)) task.status = 'failing';
+}
+
+async function runTask(goal) {
+  if (state.proc) throw new Error('a task is already running');
+  const t0 = Date.now();
+  state.task = { goal, status: 'planning', steps: [], log: [], error: null, total_s: null };
+  // Get out of the way: slim status bar, no focus, hand focus back to the window you were on.
+  state.mode = 'working'; broadcast();
+  await place(WORK_W, IDLE_H);
+  await setNoFocus(true);
+  const p = state.prev;
+  if (p) await lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {});
+
+  const proc = spawn('python3', [FASTAGENT, 'run', '--stream', goal], {
+    cwd: dirname(FASTAGENT), env: { ...process.env, CDP_BASE }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+  });
+  state.proc = proc;
+  let buf = '';
+  const onData = (d) => {
+    buf += d; let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trimEnd(); buf = buf.slice(nl + 1);
+      if (!line) continue;
+      state.task.log.push(line); if (state.task.log.length > 200) state.task.log.shift();
+      parseFastagentLine(line, state.task);
+      broadcast();
+    }
+  };
+  proc.stdout.setEncoding('utf8').on('data', onData);
+  proc.stderr.setEncoding('utf8').on('data', onData);
+  proc.on('close', (code, signal) => {
+    state.proc = null;
+    const t = state.task;
+    if (signal) { t.status = 'stopped'; t.error = 'Stopped.'; }
+    else if (t.status !== 'done') { t.status = 'failed'; t.error ??= `fastagent exited with code ${code}`; }
+    t.total_s ??= Math.round((Date.now() - t0) / 100) / 10;
+    broadcast();
+    if (t.status === 'done') setTimeout(() => { if (state.mode === 'working' && !state.proc) finishTask(); }, 4000);
+  });
+  return publicState();
+}
+
+async function stopTask() {
+  if (state.proc) { try { process.kill(-state.proc.pid, 'SIGINT'); } catch {} return publicState(); }
+  return finishTask();
+}
+
+// Leave the status bar: back to idle (or open with the log if the user clicked a failure).
+async function finishTask(show = false) {
+  if (state.proc) return publicState();
+  if (show) { state.mode = 'idle'; return open(); }
+  state.mode = 'idle'; broadcast();
+  await place(IDLE_W, IDLE_H);
+  return publicState();
+}
+
+async function setHeight(h) {
+  if (state.mode !== 'open') return { ok: false, reason: 'idle' };
+  h = Math.max(PILL_H, Math.min(MAX_H, Math.round(h)));
+  return { ok: true, ...(await place(WIN_W, h)) };
 }
 
 // ------------------------------------------------------------------ http
@@ -355,8 +509,30 @@ export function createApp() {
       }
       if (url.pathname === '/api/health') return json(res, 200, { ok: true, model: MODEL, base: BASE_URL, key: Boolean(apiKey()) });
       if (url.pathname === '/api/ask' && req.method === 'POST') return await ask(req, res);
-      if (url.pathname === '/api/summon') return json(res, 200, await summon());
-      if (url.pathname === '/api/hide' && req.method === 'POST') return json(res, 200, await hide());
+      if (url.pathname === '/api/events') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+        res.write(`data: ${JSON.stringify(publicState())}\n\n`);
+        listeners.add(res); req.on('close', () => listeners.delete(res));
+        return;
+      }
+      if (url.pathname === '/api/capture.jpg') {
+        if (!state.capture) return json(res, 404, { error: 'no capture' });
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
+        return res.end(state.capture.jpeg);
+      }
+      if (url.pathname === '/api/start') { await ensureWindow(); return json(res, 200, publicState()); }
+      if (url.pathname === '/api/toggle' || url.pathname === '/api/summon') return json(res, 200, await toggle());
+      if (url.pathname === '/api/open' && req.method === 'POST') {
+        if (state.mode === 'working') return json(res, 200, await (state.proc ? stopTask() : finishTask(state.task?.status !== 'done')));
+        return json(res, 200, await open());
+      }
+      if (url.pathname === '/api/do' && req.method === 'POST') {
+        const { goal } = JSON.parse(await readBody(req) || '{}');
+        if (!String(goal || '').trim()) return json(res, 400, { error: 'empty goal' });
+        return json(res, 200, await runTask(String(goal).trim().slice(0, 1000)));
+      }
+      if (url.pathname === '/api/stop' && req.method === 'POST') return json(res, 200, await stopTask());
+      if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') return json(res, 200, await close());
       if (url.pathname === '/api/size' && req.method === 'POST') {
         const { h } = JSON.parse(await readBody(req) || '{}');
         return json(res, 200, await setHeight(Number(h) || PILL_H));

@@ -45,3 +45,37 @@ test('searchProvider picks configured backends before DuckDuckGo', async () => {
   assert.equal(searchProvider({ ORBIT_BABY_BRAVE_KEY: 'k', ORBIT_BABY_TAVILY_KEY: 'k' }), 'brave');
   assert.equal(searchProvider({ ORBIT_BABY_SEARXNG_URL: 'http://s', ORBIT_BABY_BRAVE_KEY: 'k' }), 'searxng');
 });
+
+test('pickTarget: most recent visible non-pill window', async () => {
+  const { pickTarget } = await import('../server.mjs');
+  const mons = [{ activeWorkspace: { id: 2 } }];
+  const clients = [
+    { class: 'chrome-127.0.0.1__-Default', focusHistoryID: 0, workspace: { id: 2 }, mapped: true },
+    { class: 'foot', title: 'term', focusHistoryID: 2, workspace: { id: 2 }, mapped: true },
+    { class: 'chromium', title: 'YouTube', focusHistoryID: 1, workspace: { id: 2 }, mapped: true },
+    { class: 'code', title: 'other ws', focusHistoryID: 0.5, workspace: { id: 1 }, mapped: true },
+  ];
+  assert.equal(pickTarget(clients, mons).title, 'YouTube');
+  assert.equal(pickTarget([clients[0]], mons), null);
+});
+
+test('luaStr escapes quotes, backslashes and control chars', async () => {
+  const { luaStr } = await import('../server.mjs');
+  assert.equal(luaStr('a"b\\c\nd'), '"a\\"b\\\\c d"');
+});
+
+test('parseFastagentLine tracks steps, pass and failure', async () => {
+  const { parseFastagentLine } = await import('../server.mjs');
+  const t = { steps: [], status: 'planning', error: null };
+  parseFastagentLine('[fastagent-stream] streaming start (desktop snapshot lazy on first non-browser step)', t);
+  parseFastagentLine('[fastagent-stream] [0] browser_pause_all_media ok (0.12s) {"x":1}', t);
+  parseFastagentLine('[fastagent-stream] [1] vk_type ok (0.60s)', t);
+  assert.equal(t.status, 'running');
+  assert.deepEqual(t.steps.map((s) => [s.i, s.label]), [[1, 'pause all media'], [2, 'type']]);
+  parseFastagentLine('STREAM BENCH ttfa_s=0.4 planner_first_step_s=0.41 total_s=2.64 steps=2 model=x', t);
+  parseFastagentLine('RUN PASS (streaming)', t);
+  assert.equal(t.status, 'done'); assert.equal(t.total_s, 2.64);
+  const f = { steps: [], status: 'planning', error: null };
+  parseFastagentLine('STREAM RUN FAILED: step 2: vk_type refused', f);
+  assert.equal(f.status, 'failed'); assert.match(f.error, /refused/);
+});

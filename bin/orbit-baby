@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# orbit-baby — toggle the Orbit Baby pill (starts the local server on first use).
-#   orbit-baby          toggle the pill
-#   orbit-baby stop     stop the background server
-# Bind it in hyprland.lua, e.g.:
+# orbit-baby — the always-there Orbit Baby pill.
+#   orbit-baby start    start the server and show the idle pill (put in exec-once)
+#   orbit-baby          open/close: opening looks at the window you're on (bind to a key)
+#   orbit-baby stop     close the pill and stop the server
+# hyprland.lua:
+#   hl.exec_once("~/Projects/orbit-baby/bin/orbit-baby start")      -- or your autostart
 #   hl.bind(mainMod .. " + SPACE", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby"))
 set -euo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -11,14 +13,20 @@ URL="http://127.0.0.1:$PORT"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/orbit-baby"
 mkdir -p "$STATE"
 
-if [[ "${1:-}" == "stop" ]]; then
-  [[ -f "$STATE/server.pid" ]] && kill "$(cat "$STATE/server.pid")" 2>/dev/null && echo "stopped" || echo "not running"
-  rm -f "$STATE/server.pid"; exit 0
-fi
-
-if ! curl -sf "$URL/api/health" >/dev/null; then
+server_up() { curl -sf "$URL/api/health" >/dev/null; }
+start_server() {
+  server_up && return
   setsid -f node "$DIR/server.mjs" >>"$STATE/server.log" 2>&1
-  for _ in $(seq 50); do curl -sf "$URL/api/health" >/dev/null && break; sleep 0.1; done
+  for _ in $(seq 50); do server_up && break; sleep 0.1; done
   pgrep -n -f "node $DIR/server.mjs" >"$STATE/server.pid" || true
-fi
-curl -sf "$URL/api/summon"; echo
+}
+
+case "${1:-toggle}" in
+  start)  start_server; curl -sf "$URL/api/start"; echo ;;
+  toggle) start_server; curl -sf "$URL/api/toggle"; echo ;;
+  stop)
+    pkill -f "user-data-dir=$HOME/.local/share/orbit-baby/profile" 2>/dev/null || true
+    [[ -f "$STATE/server.pid" ]] && kill "$(cat "$STATE/server.pid")" 2>/dev/null && echo "stopped" || echo "not running"
+    rm -f "$STATE/server.pid" ;;
+  *) echo "usage: orbit-baby [start|toggle|stop]" >&2; exit 2 ;;
+esac
