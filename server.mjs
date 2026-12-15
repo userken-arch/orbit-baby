@@ -296,6 +296,48 @@ async function ask(req, res) {
   res.end();
 }
 
+// ------------------------------------------------------------------ peek (the companion's curiosity)
+// A small crop around the pointer → one short remark. Only sent when the user has turned
+// curiosity on (right-click the companion), and only after the pointer has rested on something.
+export const PEEK_SYSTEM = `You are Orbi, a tiny cheerful anime companion who floats next to the user's mouse pointer.
+The image is a small crop of their screen around the pointer (the pointer is at the given spot; a little chibi character may be visible at the edge: that is you, ignore it).
+Say ONE short, warm, playful remark about the thing being pointed at, at most 12 words, like a friend glancing over. Be specific to what you see.
+Never read out passwords, codes, keys, addresses or other personal details. No markdown, no quotes, at most one kaomoji.`;
+
+export function peekMessages(image, pointer) {
+  const where = Array.isArray(pointer) ? ` The pointer is at x=${Math.round(pointer[0])}, y=${Math.round(pointer[1])} in the image.` : '';
+  return [
+    { role: 'system', content: PEEK_SYSTEM },
+    { role: 'user', content: [
+      { type: 'text', text: `What am I pointing at?${where}` },
+      { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image}` } },
+    ] },
+  ];
+}
+
+export function cleanRemark(text) {
+  return String(text || '').replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').replace(/[*_`#>"“”]/g, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 140);
+}
+
+async function peek(req, res) {
+  const { image, pointer } = JSON.parse(await readBody(req) || '{}');
+  if (typeof image !== 'string' || !image || image.length > 2_000_000 || !/^[A-Za-z0-9+/=]+$/.test(image))
+    return json(res, 400, { error: 'bad image' });
+  const key = apiKey();
+  if (!key) return json(res, 200, { text: '' });
+  const payload = { model: MODEL, messages: peekMessages(image, pointer), temperature: 0.8, max_tokens: 400 };
+  if (/groq\.com/.test(BASE_URL) && /qwen/i.test(MODEL)) payload.reasoning_format = 'hidden';
+  const r = await fetch(`${BASE_URL}/chat/completions`, {
+    method: 'POST', signal: AbortSignal.timeout(15000),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) return json(res, 200, { text: '', error: `Model HTTP ${r.status}` });
+  const out = await r.json();
+  return json(res, 200, { text: cleanRemark(out.choices?.[0]?.message?.content) });
+}
+
 // ------------------------------------------------------------------ Hyprland (direct socket, like fastctl)
 function hyprSocket() {
   const base = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`, 'hypr');
@@ -381,15 +423,18 @@ const refocusPrev = () => {
   return p ? lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {}) : null;
 };
 
-// The orb itself is a layer-shell surface (orb.py): clickable, never takes keyboard focus.
+// The orb itself is a layer-shell surface: clickable, never takes keyboard focus. Two skins:
+// companion.py (default: Orbi, a little anime companion who follows the pointer and stays out of
+// your way) or orb.py (ORBIT_BABY_SKIN=orb: the docked orb).
+const SKIN = process.env.ORBIT_BABY_SKIN === 'orb' ? 'orb.py' : 'companion.py';
 let orbProc = null;
 function ensureOrb() {
   if (orbProc && orbProc.exitCode === null) return;
-  orbProc = spawn('python3', ['-I', join(HERE, 'orb.py')], {
+  orbProc = spawn('python3', ['-I', join(HERE, SKIN)], {
     env: { ...process.env, ORBIT_BABY_PORT: String(PORT), ...(LAYER_SHELL_LIB ? { LD_PRELOAD: LAYER_SHELL_LIB } : {}) },
     stdio: ['ignore', 'inherit', 'inherit'],
   });
-  orbProc.on('exit', (code) => { console.error(`orb.py exited (${code})`); });
+  orbProc.on('exit', (code) => { console.error(`${SKIN} exited (${code})`); });
 }
 process.on('exit', () => { try { orbProc?.kill(); } catch {} });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
@@ -603,6 +648,7 @@ export function createApp() {
         return json(res, 200, { started: true });
       }
       if (url.pathname === '/api/stop' && req.method === 'POST') return json(res, 200, await stopTask());
+      if (url.pathname === '/api/peek' && req.method === 'POST') return await peek(req, res);
       if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') {
         const { reason } = JSON.parse(await readBody(req) || '{}');
         return json(res, 200, await close(reason));
