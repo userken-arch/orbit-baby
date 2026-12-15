@@ -26,7 +26,7 @@ const MODEL = process.env.ORBIT_BABY_MODEL || 'qwen/qwen3.8-27b';
 const PROFILE = join(homedir(), '.local/share/orbit-baby/profile');
 
 // Window geometry (logical px). The pill window grows upward when an answer arrives.
-const WIN_W = 680, PILL_H = 84, MAX_H = 600, MARGIN_BOTTOM = 24;
+const WIN_W = 640, PILL_H = 64, MAX_H = 600, MARGIN_BOTTOM = 22;
 
 // ------------------------------------------------------------------ config
 export function keyFile() {
@@ -289,9 +289,9 @@ async function lua(code) {
 // Chromium derives the Wayland class from the --app URL host (port dropped) + profile name,
 // e.g. "chrome-127.0.0.1__-Default"; --class is ignored on Wayland. Match that exactly.
 const CLASS_RE = /^chrome-127\.0\.0\.1__-Default$/;
-const IDLE_W = 232, IDLE_H = 40;
+const IDLE_W = 56, IDLE_H = 56;   // idle = just the orb, window clipped to a circle
 const CAPTURE_MAX_W = 1280;
-const WORK_W = 460;
+const WORK_W = 380;
 
 // "Do" tasks are handed to the fastagent harness (planner + validated, focus-guarded executor).
 const FASTAGENT = process.env.ORBIT_BABY_FASTAGENT || join(homedir(), 'Projects/tmp/fastd/fastagent.py');
@@ -326,7 +326,9 @@ async function geometry(w, h) {
 
 async function place(w, h) {
   const g = await geometry(w, h);
-  await lua(forPill(`hl.dispatch(hl.dsp.window.resize({ x = ${g.w}, y = ${g.h}, window = w })) hl.dispatch(hl.dsp.window.move({ x = ${g.x}, y = ${g.y}, window = w }))`));
+  // capsule while short (radius = half height), soft rounded panel once it grows
+  const r = h <= 64 ? Math.floor(h / 2) : 24;
+  await lua(forPill(`hl.dispatch(hl.dsp.window.resize({ x = ${g.w}, y = ${g.h}, window = w })) hl.dispatch(hl.dsp.window.move({ x = ${g.x}, y = ${g.y}, window = w })) hl.dispatch(hl.dsp.window.set_prop({ prop = "rounding", value = "${r}", window = w }))`));
   return g;
 }
 const setNoFocus = (on) => lua(forPill(`hl.dispatch(hl.dsp.window.set_prop({ prop = "no_focus", value = "${on ? 1 : 0}", window = w }))`));
@@ -335,7 +337,7 @@ async function ensureWindow() {
   if (await pillWindow()) return;
   const g = await geometry(IDLE_W, IDLE_H);
   // Idle pill: floating, on every workspace, never steals focus (follow_mouse-safe), no shadow.
-  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = ${luaStr(CLASS_RE.source)} }, float = true, pin = true, no_focus = true, no_initial_focus = true, no_shadow = true, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}" })`);
+  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = ${luaStr(CLASS_RE.source)} }, float = true, pin = true, no_focus = true, no_initial_focus = true, no_shadow = true, border_size = 0, rounding = 28, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}" })`);
   mkdirSync(PROFILE, { recursive: true }); chmodSync(PROFILE, 0o700);
   const cmd = `chromium --user-data-dir=${PROFILE} --app=http://${HOST}:${PORT}/ --no-first-run --no-default-browser-check --disable-extensions`;
   await lua(`hl.dispatch(hl.dsp.exec_cmd(${luaStr(cmd)}))`);

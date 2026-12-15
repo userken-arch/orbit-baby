@@ -6,7 +6,7 @@
 small, always-there version for this Hyprland machine, married to the
 [fastagent](../Projects/tmp/fastd) computer-use harness:
 
-- **Always there, never in the way.** A dimmed 232×40 pill pinned bottom-centre on every
+- **Always there, never in the way.** A small living orb (56 px, window clipped to a circle) pinned bottom-centre on every
   workspace. It can't take keyboard focus (Hyprland `no_focus`, safe with `follow_mouse = 1`)
   until you click it or press the hotkey.
 - **Sees what you see.** Opening it first screenshots the window you were on (downscaled
@@ -21,7 +21,10 @@ small, always-there version for this Hyprland machine, married to the
   window so the agent can work, then says **Done in Xs**. Click the bar to stop a running
   task; a failure stays until clicked and opens with the log.
 
-The look is the search pill from [stream.kenwafula.cv](https://stream.kenwafula.cv)
+The orb is a canvas sphere of drifting light (violet, lagoon, rose) whose mood is its state:
+slow drift idle, a ring when it looks at your screen, faster swirl thinking, pulses as words
+arrive, an orbiting moon while doing a task, ember tint on errors. Colours come from the
+desktop (navy night, violet borders). The capsule layout started from the search pill on
 (ReelStream's `.search-dock__pill`: ink glass, cream hairline, signal-lime glow).
 Zero dependencies: one Node server (`server.mjs`) + one page (`web/index.html`).
 
