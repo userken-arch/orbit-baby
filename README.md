@@ -25,7 +25,7 @@ The orb is a canvas sphere of drifting light (violet, lagoon, rose) whose mood i
 slow drift idle, a ring when it looks at your screen, faster swirl thinking, pulses as words
 arrive, an orbiting moon while doing a task, ember tint on errors. Colours come from the
 desktop (navy night, violet borders). The capsule layout started from the search pill on
-(ReelStream's `.search-dock__pill`: ink glass, cream hairline, signal-lime glow).
+[stream.kenwafula.cv](https://stream.kenwafula.cv).
 Zero dependencies: one Node server (`server.mjs`) + one page (`web/index.html`).
 
 ## Run
