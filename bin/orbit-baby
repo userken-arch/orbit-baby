@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# orbit-baby — toggle the Orbit Baby pill (starts the local server on first use).
+#   orbit-baby          toggle the pill
+#   orbit-baby stop     stop the background server
+# Bind it in hyprland.lua, e.g.:
+#   hl.bind(mainMod .. " + SPACE", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby"))
+set -euo pipefail
+DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PORT="${ORBIT_BABY_PORT:-7474}"
+URL="http://127.0.0.1:$PORT"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/orbit-baby"
+mkdir -p "$STATE"
+
+if [[ "${1:-}" == "stop" ]]; then
+  [[ -f "$STATE/server.pid" ]] && kill "$(cat "$STATE/server.pid")" 2>/dev/null && echo "stopped" || echo "not running"
+  rm -f "$STATE/server.pid"; exit 0
+fi
+
+if ! curl -sf "$URL/api/health" >/dev/null; then
+  setsid -f node "$DIR/server.mjs" >>"$STATE/server.log" 2>&1
+  for _ in $(seq 50); do curl -sf "$URL/api/health" >/dev/null && break; sleep 0.1; done
+  pgrep -n -f "node $DIR/server.mjs" >"$STATE/server.pid" || true
+fi
+curl -sf "$URL/api/summon"; echo

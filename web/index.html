@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Baby</title>
+<style>
+  @font-face { font-family: "Inter"; src: url("/inter-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+  :root {
+    /* ReelStream tokens */
+    --page-ink: #0a0a09;
+    --page-paper: #f1efe8;
+    --page-signal: #dfff00;
+    --page-muted: #9c9b92;
+    --page-line: rgba(241, 239, 232, .12);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--page-ink);
+    color: var(--page-paper);
+    font: 14px/1.55 "Inter", system-ui, sans-serif;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 18px; gap: 10px; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- results sheet (rises above the pill) ---------- */
+  .sheet {
+    flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; overscroll-behavior: contain;
+    padding: 14px 18px;
+    border-radius: 28px;
+    border: 1px solid rgba(241, 239, 232, .12);
+    background: rgba(15, 15, 14, .88);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, .78);
+    animation: rise .18s cubic-bezier(.22, 1, .36, 1) forwards;
+    scrollbar-width: thin; scrollbar-color: rgba(241,239,232,.18) transparent;
+  }
+  .sheet[hidden] { display: none; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+
+  .turn + .turn { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--page-line); }
+  .q { color: var(--page-muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; margin-bottom: 6px; display: flex; gap: 8px; align-items: baseline; }
+  .q::before { content: "⌕"; color: var(--page-signal); }
+  .notice { color: #e8c46a; font-size: 11.5px; margin-bottom: 6px; }
+  .notice:empty { display: none; }
+  .status { color: var(--page-muted); font-size: 12px; font-style: italic; }
+  .err { color: #ff8a7a; font-size: 13px; }
+  .a > :first-child { margin-top: 0; } .a > :last-child { margin-bottom: 0; }
+  .a p { margin: 0 0 8px; }
+  .a ul, .a ol { margin: 0 0 8px; padding-left: 20px; }
+  .a strong { color: #fff; }
+  .a a { color: var(--page-signal); text-decoration: none; }
+  .a a:hover { text-decoration: underline; }
+  .a code { font: 12.5px ui-monospace, "JetBrains Mono", monospace; background: rgba(241,239,232,.08); padding: 1px 5px; border-radius: 6px; }
+  .a pre { background: rgba(0,0,0,.45); border: 1px solid var(--page-line); border-radius: 14px; padding: 10px 12px; overflow-x: auto; margin: 0 0 8px; }
+  .a pre code { background: none; padding: 0; }
+  .cite { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; margin: 0 1px;
+          border-radius: 999px; background: rgba(223,255,0,.14); color: var(--page-signal) !important;
+          font-size: 10.5px; font-weight: 700; vertical-align: 1px; text-decoration: none !important; }
+  .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 4px 10px; border-radius: 999px;
+          border: 1px solid var(--page-line); color: var(--page-paper); text-decoration: none; font-size: 11.5px;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: border-color .15s, background-color .15s; }
+  .chip b { color: var(--page-signal); font-weight: 700; }
+  .chip:hover { border-color: rgba(223,255,0,.52); background: rgba(223,255,0,.06); }
+  .meta { margin-top: 8px; color: var(--page-muted); font-size: 11px; }
+  .caret { display: inline-block; width: 7px; height: 14px; background: var(--page-signal); vertical-align: -2px; margin-left: 2px; animation: blink 1s steps(2) infinite; border-radius: 2px; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* ---------- the pill (ReelStream .search-dock__pill) ---------- */
+  .pill {
+    flex: 0 0 48px; height: 48px;
+    display: flex; align-items: center; gap: 12px;
+    padding: 0 8px 0 18px;
+    border-radius: 999px;
+    border: 1px solid rgba(241, 239, 232, .20);
+    background: rgba(17, 17, 16, .88);
+    box-shadow: 0 20px 56px rgba(0, 0, 0, .75);
+    transition: border-color .16s ease, box-shadow .16s ease;
+  }
+  .pill:hover, .pill:focus-within {
+    border-color: rgba(223, 255, 0, .52);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, .82), 0 0 0 1px rgba(223, 255, 0, .16);
+  }
+  .pill.busy { border-color: rgba(223, 255, 0, .52); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 22px 60px rgba(0,0,0,.82), 0 0 0 4px rgba(223,255,0,.10); } }
+  .icon { color: var(--page-signal); font-size: 20px; line-height: 1; flex: 0 0 auto; }
+  input {
+    flex: 1 1 auto; min-width: 0; height: 100%;
+    background: none; border: 0; outline: none;
+    color: var(--page-paper); font: inherit; font-size: 15px;
+  }
+  input::placeholder { color: var(--page-muted); }
+  .btn {
+    min-width: 32px; height: 32px; padding: 0 10px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border-radius: 999px; border: 0; cursor: pointer; flex: 0 0 auto;
+    background: rgba(241, 239, 232, .08); color: var(--page-paper);
+    font: 600 12px "Inter", system-ui, sans-serif;
+    transition: background-color .15s ease, color .15s ease;
+  }
+  .btn:hover { background: rgba(223, 255, 0, .18); color: var(--page-signal); }
+  .btn[hidden] { display: none; }
+  .btn[aria-pressed="true"] { background: rgba(223, 255, 0, .18); color: var(--page-signal); }
+  .btn svg { width: 14px; height: 14px; }
+  kbd {
+    padding: 3px 8px; border-radius: 999px; border: 1px solid var(--page-line);
+    font: 12px "Inter", system-ui, sans-serif; color: var(--page-muted); flex: 0 0 auto;
+  }
+</style>
+</head>
+<body>
+  <section class="sheet" id="sheet" role="log" aria-live="polite" aria-label="Answers" hidden></section>
+
+  <div class="pill" id="pill">
+    <span class="icon" aria-hidden="true">⌕</span>
+    <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Ask Orbit Baby"
+           placeholder="Ask anything…">
+    <button class="btn" id="web" type="button" aria-pressed="false" title="Ground answer in a live web search (Alt+W)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>
+      Web
+    </button>
+    <button class="btn" id="clear" type="button" title="New conversation (Ctrl+L)" aria-label="New conversation" hidden>×</button>
+    <kbd id="hint">Esc</kbd>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const sheet = $('sheet'), input = $('q'), pill = $('pill'), webBtn = $('web'), clearBtn = $('clear');
+let history = [];          // [{role, content}] — sliding window sent to the server
+let controller = null;     // AbortController of the in-flight answer
+let web = localStorage.getItem('orbit-baby-web') === '1';
+
+const setWeb = (on) => { web = on; webBtn.setAttribute('aria-pressed', String(on)); localStorage.setItem('orbit-baby-web', on ? '1' : '0'); };
+setWeb(web);
+
+// ---------- window sizing: tell the server how tall we want to be ----------
+let sizeTimer = 0, lastH = 0;
+function fit() {
+  clearTimeout(sizeTimer);
+  sizeTimer = setTimeout(() => {
+    const pad = 18 * 2, gap = sheet.hidden ? 0 : 10;
+    const want = Math.ceil(pad + 48 + gap + (sheet.hidden ? 0 : sheet.scrollHeight + 2));
+    if (Math.abs(want - lastH) < 4) return;
+    lastH = want;
+    fetch('/api/size', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ h: want }) }).catch(() => {});
+  }, 60);
+}
+new ResizeObserver(fit).observe(sheet);
+
+// ---------- tiny, safe Markdown ----------
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function inline(s, sources) {
+  return s
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\[(\d{1,2})\]/g, (m, n) => {
+      const s = sources[n - 1];
+      return s ? `<a class="cite" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.title)}">${n}</a>` : m;
+    });
+}
+function md(src, sources = []) {
+  const out = []; const parts = src.split(/```/);
+  parts.forEach((part, i) => {
+    if (i % 2) { out.push(`<pre><code>${esc(part.replace(/^[\w+-]*\n/, ''))}</code></pre>`); return; }
+    let list = null;
+    for (const raw of esc(part).split('\n')) {
+      const line = raw.trimEnd();
+      const li = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);
+      if (li) {
+        const tag = li[1] ? 'ol' : 'ul';
+        if (!list || list.tag !== tag) { if (list) out.push(`</${list.tag}>`); list = { tag }; out.push(`<${tag}>`); }
+        out.push(`<li>${inline(li[2], sources)}</li>`); continue;
+      }
+      if (list) { out.push(`</${list.tag}>`); list = null; }
+      if (!line.trim()) continue;
+      const h = line.match(/^#{1,4}\s+(.*)$/);
+      out.push(h ? `<p><strong>${inline(h[1], sources)}</strong></p>` : `<p>${inline(line, sources)}</p>`);
+    }
+    if (list) out.push(`</${list.tag}>`);
+  });
+  return out.join('');
+}
+
+// ---------- asking ----------
+async function ask(q) {
+  if (controller) controller.abort();
+  controller = new AbortController();
+  const turn = document.createElement('article'); turn.className = 'turn';
+  turn.innerHTML = `<div class="q"></div><div class="notice"></div><div class="status"></div><div class="a"></div><div class="sources"></div><div class="meta"></div>`;
+  turn.querySelector('.q').textContent = q;
+  const notice = turn.querySelector('.notice'), status = turn.querySelector('.status'), ans = turn.querySelector('.a'), srcBox = turn.querySelector('.sources'), meta = turn.querySelector('.meta');
+  sheet.hidden = false; sheet.append(turn); clearBtn.hidden = false;
+  pill.classList.add('busy');
+  let text = '', sources = [];
+  const render = (live) => { ans.innerHTML = md(text, sources) + (live ? '<span class="caret"></span>' : ''); sheet.scrollTop = sheet.scrollHeight; };
+  status.textContent = web ? 'Searching the web…' : 'Thinking…';
+
+  try {
+    const r = await fetch('/api/ask', {
+      method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q, web, history: history.slice(-12) }),
+    });
+    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const ev = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
+        if (ev.type === 'status') status.textContent = ev.message;
+        else if (ev.type === 'notice') { notice.textContent = ev.message; status.textContent = 'Thinking…'; }
+        else if (ev.type === 'sources') {
+          sources = ev.sources;
+          srcBox.innerHTML = sources.map((s, i) => `<a class="chip" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.title)}"><b>${i + 1}</b>${esc(s.domain)}</a>`).join('');
+          status.textContent = 'Thinking…';
+        }
+        else if (ev.type === 'delta') { status.textContent = ''; text += ev.text; render(true); }
+        else if (ev.type === 'error') { status.textContent = ''; ans.innerHTML = `<div class="err">${esc(ev.message)}</div>`; }
+        else if (ev.type === 'done') meta.textContent = `${ev.model} · first token ${ev.first_token_ms ?? '–'} ms · ${(ev.total_ms / 1000).toFixed(1)} s`;
+      }
+    }
+    if (text) { render(false); history.push({ role: 'user', content: q }, { role: 'assistant', content: text }); }
+  } catch (e) {
+    status.textContent = '';
+    if (e.name === 'AbortError') { if (text) render(false); meta.textContent = 'stopped'; }
+    else ans.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+  } finally {
+    pill.classList.remove('busy'); controller = null; fit();
+  }
+}
+
+function reset() {
+  if (controller) controller.abort();
+  history = []; sheet.replaceChildren(); sheet.hidden = true; clearBtn.hidden = true; fit(); input.focus();
+}
+
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && input.value.trim()) { const q = input.value.trim(); input.value = ''; ask(q); }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (controller) controller.abort();
+    else if (input.value) input.value = '';
+    else fetch('/api/hide', { method: 'POST' });
+  } else if (e.altKey && e.key.toLowerCase() === 'w') { e.preventDefault(); setWeb(!web); }
+  else if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); reset(); }
+  else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && document.activeElement !== input) input.focus();
+});
+webBtn.addEventListener('click', () => { setWeb(!web); input.focus(); });
+clearBtn.addEventListener('click', reset);
+window.addEventListener('focus', () => input.focus());
+input.focus();
+</script>
+</body>
+</html>
