@@ -102,14 +102,27 @@ test('describeCall writes status lines from the call', async () => {
 
 test('judgeDone: claims are checked against real media state', async () => {
   const { judgeDone } = await import('../agent.mjs');
-  const playing = { title: 'Mziki', paused: false, fullscreen: false, page_fullscreen: false };
+  const playing = { title: 'Sauti Sol - Mziki', paused: false, fullscreen: false, page_fullscreen: false };
   const fsPlaying = { ...playing, fullscreen: true, page_fullscreen: true };
   const paused = { title: 'results', paused: true, fullscreen: false, page_fullscreen: true };
   assert.match(judgeDone('play me a sauti sol song in full screen', [paused]), /nothing is playing/);
   assert.match(judgeDone('play me a sauti sol song in full screen', [playing]), /not fullscreen/);
   assert.equal(judgeDone('play me a sauti sol song in full screen', [fsPlaying]), null);
-  assert.equal(judgeDone('play me a song by willy paul but first pause what\'s playing', [playing]), null);
+  assert.match(judgeDone('play me a song by willy paul but first pause what\'s playing', [playing]), /does not match/);
   assert.match(judgeDone('pause the music', [playing]), /still playing/);
   assert.equal(judgeDone('pause the music', [paused]), null);
   assert.equal(judgeDone('open github', []), null);
+});
+
+test('judgeDone: what plays must match what was asked for', async () => {
+  const { judgeDone, subjectWords } = await import('../agent.mjs');
+  const p = (title, fs = false) => ({ title, paused: false, fullscreen: fs, page_fullscreen: fs });
+  assert.deepEqual(subjectWords("play me a song by willy paul but first pause what's playing"), ['willy', 'paul']);
+  assert.deepEqual(subjectWords('play some music'), []);
+  assert.match(judgeDone('play me a song by willy paul', [p('Sauti Sol - Suzanna')]), /does not match/);
+  assert.equal(judgeDone('play me a song by willy paul', [p('Willy Paul & JZyNo - KUU KUU')]), null);
+  assert.equal(judgeDone('play me a song by shensee', [p('Shenseea - Hit & Run')]), null);
+  assert.equal(judgeDone('play burnaboy low on full screen', [p('Burna Boy - On The Low', true)]), null);
+  assert.equal(judgeDone('play some music', [p('Anything')]), null);
+  assert.equal(judgeDone('play me a nyashinski song in full screen', [p('Sauti Sol - Short N Sweet ft Nyashinski', true)]), null);
 });

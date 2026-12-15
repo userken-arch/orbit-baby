@@ -71,6 +71,7 @@ const ELEMENT = /^\[(\d+)\] \w+ "(.*?)"/;
 const SYSTEM = `You are Orbit: you do things on the user's Linux desktop (Hyprland) and logged-in Chromium with tools.
 - One tool call per turn. Decide each step from the state you just got back, not from what you expected.
 - Click/type using the numbers from the latest page reading. If something fails, try another way; never repeat a failing call.
+- Something already playing only counts if it is what the user asked for.
 - Reuse an open tab of the same site; a search URL (e.g. youtube.com/results?search_query=…) is faster than typing in a search box.
 - To play something: media pause_all first, open it, then check the state says "playing" (else media play). Fullscreen: media fullscreen.
 - Verify the outcome before done. Be quick.
@@ -198,11 +199,28 @@ const WANTS_PLAY = /\b(play|playing|song|music|track|video|watch|listen|put on)\
 const WANTS_FULLSCREEN = /\bfull ?screen\b/i;
 const WANTS_PAUSE_ONLY = /^\s*(?:please\s+)?(?:pause|stop|mute)\b(?!.*\b(?:and|then)\b.*\bplay)/i;
 
+// Words that name what to play: the goal minus request filler. "play me a song by willy paul
+// in full screen" → ["willy", "paul"]. Empty for "play some music", which any media satisfies.
+const FILLER = new Set(('play playing played me a an the song songs music track tracks video videos by in on full screen fullscreen first but '
+  + 'pause paused stop what whats s that thats currently now some any please and then from youtube of to for put listen watch can you '
+  + 'could would i my one pick random something it its is with up start new latest good nice tune tunes again also mute').split(' '));
+export const subjectWords = (goal) => String(goal).toLowerCase().replace(/[’']/g, '').split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !FILLER.has(w));
+// Loose on purpose: users misspell ("shensee" → Shenseea) and run words together ("burnaboy").
+export const matchesSubject = (title, words) => {
+  const t = String(title).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return words.some((w) => t.includes(w.slice(0, Math.min(w.length, 5))));
+};
+
 export function judgeDone(goal, media) {
   const playing = media.filter((m) => !m.paused);
   if (WANTS_PAUSE_ONLY.test(goal)) return playing.length ? `media is still playing in: ${playing.map((m) => m.title).join('; ')}.` : null;
   if (WANTS_PLAY.test(goal) && !playing.length)
     return `nothing is playing in any tab (${media.length ? media.map((m) => `${m.title}: paused`).join('; ') : 'no media found'}).`;
+  if (WANTS_PLAY.test(goal) && !WANTS_PAUSE_ONLY.test(goal)) {
+    const want = subjectWords(goal);
+    if (want.length && !playing.some((m) => matchesSubject(m.title, want)))
+      return `what is playing (${playing.map((m) => m.title).join('; ')}) does not match what was asked for (${want.join(' ')}). Find and play the right thing.`;
+  }
   if (WANTS_FULLSCREEN.test(goal) && !playing.some((m) => m.fullscreen))
     return playing.some((m) => m.page_fullscreen) ? 'the page is fullscreen but not the playing video.' : 'the playing video is not fullscreen.';
   return null;
