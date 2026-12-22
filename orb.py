@@ -9,9 +9,17 @@ truly round with a transparent background.
 Shows the idle orb and the "working" capsule. The typing panel ("open") is the
 Chromium page; this surface hides while it is up. State comes from the server's SSE.
 
+It also stays out of your way (sentinel.py): it watches the bottom band of the screen,
+slides along it to the spot that hides the least of what is happening, turns see-through
+when everywhere is busy, and leaves during fullscreen. ORBIT_BABY_DODGE=0 turns that off.
+
 Run via server.mjs (it sets LD_PRELOAD for gtk4-layer-shell).
 """
-import json, math, os, threading, time, urllib.request
+import json, math, os, sys, threading, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sentinel  # noqa: E402
+import capsule_ui  # noqa: E402
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -23,6 +31,9 @@ PORT = int(os.environ.get("ORBIT_BABY_PORT", "7474"))
 BASE = f"http://127.0.0.1:{PORT}"
 MARGIN_BOTTOM = 22
 REDUCE_MOTION = os.environ.get("ORBIT_BABY_REDUCE_MOTION") == "1"
+DODGE = os.environ.get("ORBIT_BABY_DODGE", "1") != "0"
+LOOK_EVERY = 0.6      # s between looks at the screen while things change under it
+LOOK_CALM = 2.0       # ... and once everything under every spot has been still for a while
 
 HUES = {
     "ask":   [(139, 123, 255), (70, 217, 200), (255, 134, 200), (120, 160, 255)],
@@ -146,7 +157,14 @@ class OrbWindow(Gtk.ApplicationWindow):
         LS.set_namespace(self, "orbit-baby")
         LS.set_layer(self, LS.Layer.OVERLAY)
         LS.set_anchor(self, LS.Edge.BOTTOM, True)
-        LS.set_margin(self, LS.Edge.BOTTOM, MARGIN_BOTTOM - (self.IDLE - 56) // 2)
+        self.bottom = MARGIN_BOTTOM - (self.IDLE - 56) // 2
+        LS.set_margin(self, LS.Edge.BOTTOM, self.bottom)
+        # Placement along the bottom edge: anchored left, the left margin is our x.
+        # Until the sentinel has looked once we stay centred by the compositor (no left anchor).
+        self.spot, self.mon_w, self.x, self.ghost, self.away = "center", None, None, False, False
+        self.alpha = 1.0
+        self.hovered = False
+        self.last_wh = (self.IDLE, self.IDLE)
         LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)   # never takes keyboard focus
         LS.set_exclusive_zone(self, -1)
 
@@ -159,7 +177,9 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.now = Gtk.Label(xalign=0, ellipsize=3); self.now.add_css_class("now")
         self.goal = Gtk.Label(xalign=0, ellipsize=3); self.goal.add_css_class("goal")
         self.text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-        self.text.append(self.now); self.text.append(self.goal); self.text.set_hexpand(True)
+        self.ask = capsule_ui.ask_row()
+        self.text.append(self.now); self.text.append(self.goal); self.text.append(self.ask); self.text.set_hexpand(True)
+        self.hl = None                     # capsule_ui.Highlight, set by main()
         self.box = Gtk.Box(spacing=12)
         self.box.append(self.area); self.box.append(self.text)
         self.set_child(self.box)
@@ -183,13 +203,56 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.orb.draw(cr, size)
 
     def _hover(self, on):
+        self.hovered = on
         self.orb.swell_target = 1.05 if on else 1.0
         if self.mode == "idle":
             self.orb.mood("hover" if on else "idle")
 
     def _tick(self, *_):
         self.orb.step(); self.area.queue_draw()
+        self._glide()
         return GLib.SOURCE_CONTINUE
+
+    # ---------------------------------------------------------------- staying out of the way
+    def snapshot(self):
+        """Geometry for the sentinel thread (logical px, relative to the monitor)."""
+        if self.mode == "open":
+            return None
+        w, h = self.get_width() or self.last_wh[0], self.get_height() or self.last_wh[1]
+        if not w or not (self.get_visible() or self.away):
+            return None
+        self.last_wh = (w, h)
+        x = self.x if self.x is not None else ((self.mon_w or 0) - w) / 2
+        return {"x": x, "w": w, "h": h, "bottom": self.bottom, "hovered": self.hovered}
+
+    def place(self, r):
+        """Sentinel verdict → targets; _glide moves there a little each frame."""
+        self.mon_w = r.get("mon_w") or self.mon_w
+        was_away = self.away
+        self.spot, self.ghost, self.away = r["spot"], r["ghost"] and not self.hovered, r["hidden"]
+        if was_away and not self.away and self.mode != "open":
+            self.set_visible(True)                # fade back in from wherever it was
+        return GLib.SOURCE_REMOVE
+
+    def _glide(self):
+        if not self.mon_w:
+            return
+        w = self.get_width() or self.IDLE
+        target = sentinel.spot_x(self.spot, self.mon_w, w)
+        if self.x is None:                         # first placement: take over from centring
+            self.x = (self.mon_w - w) / 2
+            LS.set_margin(self, LS.Edge.LEFT, int(self.x))   # before anchoring, or it jumps to x=0
+            LS.set_anchor(self, LS.Edge.LEFT, True)
+        if abs(target - self.x) > 0.5:
+            self.x = target if REDUCE_MOTION else self.x + (target - self.x) * 0.14
+            LS.set_margin(self, LS.Edge.LEFT, int(self.x))
+        want = 0.0 if self.away else 0.28 if self.ghost else 1.0
+        if abs(want - self.alpha) > 0.01:
+            self.alpha += (want - self.alpha) * (1 if REDUCE_MOTION else 0.18)
+            self.set_opacity(self.alpha)
+        # gone means gone: a see-through orb still takes clicks, an "away" one must not
+        if self.away and self.alpha < 0.05 and self.get_visible():
+            self.set_visible(False)
 
     def show_idle(self):
         self.box.remove_css_class("capsule"); self.box.remove_css_class("bad")
@@ -223,16 +286,21 @@ class OrbWindow(Gtk.ApplicationWindow):
             sub = "Click to see what happened"
         if task.get("waiting") and status in ("planning", "running"):
             now = f"Waiting for the model ({task['waiting']} s)…"
+        if capsule_ui.asking(task):
+            now, sub = capsule_ui.ask_text(task)
+        self.ask.set_visible(bool(capsule_ui.asking(task)))
         self.now.set_text(now); self.goal.set_text(sub)
         bad = status in ("failed", "stopped")
         (self.box.add_css_class if bad else self.box.remove_css_class)("bad")
-        self.set_tooltip_text({"done": "Dismiss", "failed": "Show what happened", "stopped": "Show what happened"}.get(status, "Click to stop"))
+        self.set_tooltip_text({"done": "Dismiss", "failed": "Show what happened", "stopped": "Show what happened", "confirm": "Allow it, or stop the task"}.get(status, "Click to stop"))
         self.orb.mood("done" if status == "done" else "error" if bad else "working")
         if status == "running":
             self.orb.pulse(0.2)
 
     def apply(self, s):
         mode = s.get("mode")
+        if self.hl:
+            self.hl.update(s.get("task") if mode == "working" else None)
         if mode == "open":
             self.set_visible(False)
         else:
@@ -241,7 +309,7 @@ class OrbWindow(Gtk.ApplicationWindow):
             elif mode == "idle" and self.mode != "idle":
                 self.box.set_size_request(-1, -1)
                 self.show_idle()
-            self.set_visible(True)
+            self.set_visible(not (self.away and self.alpha < 0.05))
         self.mode = mode
         return GLib.SOURCE_REMOVE
 
@@ -258,13 +326,45 @@ def listen(win):
             time.sleep(1)
 
 
+def watch(win):
+    """Look at the screen a couple of times a second and tell the window where to be."""
+    sent = sentinel.Sentinel()
+    pause, last = LOOK_EVERY, "center"
+    while True:
+        time.sleep(pause)
+        snap = {}
+        done = threading.Event()
+
+        def get():
+            snap["v"] = win.snapshot(); done.set()
+            return GLib.SOURCE_REMOVE
+        GLib.idle_add(get)
+        if not done.wait(2) or not snap.get("v"):
+            continue
+        try:
+            r = sent.tick(snap["v"], time.monotonic())
+        except Exception as e:                 # no grim, no hyprctl, odd monitor: just stay put
+            print("orb: sentinel", e, flush=True)
+            time.sleep(5)
+            continue
+        pause = LOOK_CALM if r.get("calm") or r.get("hidden") else LOOK_EVERY
+        verdict = ("away" if r["hidden"] else r["spot"]) + (" (ghost)" if r["ghost"] else "")
+        if verdict != last:                    # one line per decision, for the server log
+            print(f"orb: {last} -> {verdict}  costs {r.get('costs')}", flush=True)
+            last = verdict
+        GLib.idle_add(win.place, r)
+
+
 def main():
     app = Gtk.Application(application_id="local.orbitbaby.Orb")
 
     def activate(a):
         win = OrbWindow(a)
         win.present()
+        win.hl = capsule_ui.Highlight(a)
         threading.Thread(target=listen, args=(win,), daemon=True).start()
+        if DODGE:
+            threading.Thread(target=watch, args=(win,), daemon=True).start()
 
     app.connect("activate", activate)
     app.run([])

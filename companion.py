@@ -34,6 +34,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gtk, Gdk, GLib, Gtk4LayerShell as LS  # noqa: E402
+import capsule_ui  # noqa: E402  the question before risky actions, and the target highlight
 import cairo  # noqa: E402
 
 PORT = int(os.environ.get("ORBIT_BABY_PORT", "7474"))
@@ -526,7 +527,9 @@ class CompanionWindow(Gtk.ApplicationWindow):
         self.goal = Gtk.Label(xalign=0, ellipsize=3, max_width_chars=40); self.goal.add_css_class("goal")
         self.bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.bubble.add_css_class("bubble")
-        self.bubble.append(self.now); self.bubble.append(self.goal)
+        self.ask = capsule_ui.ask_row()
+        self.bubble.append(self.now); self.bubble.append(self.goal); self.bubble.append(self.ask)
+        self.hl = None                        # capsule_ui.Highlight, set by main()
         self.bubble.set_visible(False)
         self.fixed.put(self.bubble, 0, 0)
         self.bubble_until = 0.0
@@ -587,11 +590,14 @@ class CompanionWindow(Gtk.ApplicationWindow):
 
     # ------------------------------------------------------------ server state
     def apply(self, s):
+        if self.hl:
+            self.hl.update(s.get("task") if s.get("mode") == "working" else None)
         self.mode, self.task = s.get("mode"), s.get("task")
         if self.mode == "working" and self.task:
             self._show_task(self.task)
         elif self.bubble_until == math.inf:
             self.bubble_until = 0.0
+            self.ask.set_visible(False)
         return GLib.SOURCE_REMOVE
 
     def _show_task(self, task):
@@ -608,6 +614,8 @@ class CompanionWindow(Gtk.ApplicationWindow):
         }.get(status, status or "")
         if task.get("waiting") and status in ("planning", "running"):
             now = f"Waiting for the model ({task['waiting']} s)…"
+        if capsule_ui.asking(task):
+            now, sub = capsule_ui.ask_text(task)
         sub = task.get("goal", "")
         if status == "done":
             sub = f"Done in {task.get('total_s', '?')} s · {sub}"
@@ -615,6 +623,7 @@ class CompanionWindow(Gtk.ApplicationWindow):
             sub = "Click me to see what happened"
         bad = status in ("failed", "stopped")
         (self.bubble.add_css_class if bad else self.bubble.remove_css_class)("bad")
+        self.ask.set_visible(bool(capsule_ui.asking(task)))
         self.say(now, sub, secs=math.inf)
         self.orbi.glow_target = GLOW["done" if status == "done" else "error" if bad else "working"]
         self.awake_face = "happy" if status == "done" else "oops" if bad else "focus"
@@ -883,6 +892,7 @@ def main():
 
     def activate(a):
         win = CompanionWindow(a, desk)
+        win.hl = capsule_ui.Highlight(a)
         win.present()
         threading.Thread(target=listen, args=(win,), daemon=True).start()
         threading.Thread(target=Eyes(win).run, daemon=True).start()

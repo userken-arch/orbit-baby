@@ -112,6 +112,12 @@ test('judgeDone: claims are checked against real media state', async () => {
   assert.match(judgeDone('pause the music', [playing]), /still playing/);
   assert.equal(judgeDone('pause the music', [paused]), null);
   assert.equal(judgeDone('open github', []), null);
+  // asked politely, the request is still to pause, not to play
+  assert.equal(judgeDone('can you pause this song', [paused]), null);
+  assert.match(judgeDone('can you pause this song', [playing]), /still playing/);
+  assert.equal(judgeDone('hey could you stop the music please', [paused]), null);
+  assert.equal(judgeDone('mute this video', [paused]), null);
+  assert.match(judgeDone('pause this and play sauti sol', [paused]), /nothing is playing/);
 });
 
 test('judgeDone: what plays must match what was asked for', async () => {
@@ -125,4 +131,74 @@ test('judgeDone: what plays must match what was asked for', async () => {
   assert.equal(judgeDone('play burnaboy low on full screen', [p('Burna Boy - On The Low', true)]), null);
   assert.equal(judgeDone('play some music', [p('Anything')]), null);
   assert.equal(judgeDone('play me a nyashinski song in full screen', [p('Sauti Sol - Short N Sweet ft Nyashinski', true)]), null);
+});
+
+import { judgeDone, checkDone, describeCall } from '../agent.mjs';
+
+test('done-gate: system-media entries (fullscreen unknown) are not held to the fullscreen check', () => {
+  const mpris = [{ title: 'Sauti Sol - Suzanna (Official Video)', paused: false, fullscreen: null }];
+  assert.equal(judgeDone('play suzana by sauti sol in fullscreen', mpris), null);
+  assert.match(judgeDone('play suzana by sauti sol fullscreen', [{ ...mpris[0], fullscreen: false }]), /not fullscreen/);
+  assert.match(judgeDone('play burna boy', mpris), /does not match/);
+});
+
+test('checkDone: lets done through when it cannot measure, but marks it unverified', async () => {
+  const bridge = (r) => ({ call: async () => r });
+  assert.deepEqual(await checkDone('play suzana', bridge({ ok: false, result: 'ERROR' })), { unverified: 'that it is playing' });
+  assert.deepEqual(await checkDone('pause the music', bridge({ ok: false })), { unverified: 'that everything is paused' });
+  const playing = JSON.stringify([{ title: 'Sauti Sol - Suzanna', paused: false, fullscreen: null }]);
+  assert.deepEqual(await checkDone('play suzana by sauti sol', bridge({ ok: true, result: playing })), { unverified: null });
+  assert.ok((await checkDone('play willy paul', bridge({ ok: true, result: playing }))).problem);
+  assert.deepEqual(await checkDone('what is the weather', bridge({ ok: false })), {});
+});
+
+test('describeCall shows what gets typed and media find', () => {
+  assert.equal(describeCall('desktop', { action: 'type', text: 'hello', window: 'foot' }), 'Typing “hello” into foot');
+  assert.equal(describeCall('media', { action: 'find', query: 'suzana sauti sol' }), 'Finding “suzana sauti sol”');
+});
+
+test('research: intent, query plans, merging, safe fetching, page excerpts', async () => {
+  const { wantsResearch, parseQueries, mergeResults, fetchable, pageText, excerpt, wikiURL, route } = await import('../server.mjs');
+  for (const q of ['research about looze canone', 'who is this guy?', "who's Looze Cannon", 'can you find out who made this', 'tell me more about him', "what's the latest on Hyprland"])
+    assert.ok(wantsResearch(q), q);
+  for (const q of ['summarise this page', 'fix this error', 'write a haiku'])
+    assert.ok(!wantsResearch(q), q);
+  assert.equal(route('research about looze canone'), 'ask');
+
+  assert.deepEqual(parseQueries('<think>x</think>```json\n{"queries": ["Looze Cannon", "looze cannon", " Looze Cannon Big Michael Michael ", "a", "b"]}\n```'),
+    ['Looze Cannon', 'Looze Cannon Big Michael Michael', 'a']);
+  assert.deepEqual(parseQueries('{"queries": []}'), []);
+  assert.equal(parseQueries('no json here'), null);
+
+  const r = (u) => ({ title: u, url: `https://${u}/`, domain: u, snippet: '' });
+  assert.deepEqual(mergeResults([[r('a.com'), r('b.com')], [r('a.com'), r('c.com')], [r('d.com')]]).map((x) => x.domain), ['a.com', 'd.com', 'b.com', 'c.com']);
+
+  assert.ok(fetchable('https://en.wikipedia.org/wiki/X'));
+  for (const u of ['http://localhost:7474/api', 'http://127.0.0.1/', 'http://192.168.1.2/', 'http://[::1]/', 'file:///etc/passwd', 'http://router/', 'https://www.youtube.com/watch?v=1'])
+    assert.ok(!fetchable(u), u);
+
+  const html = `<html><nav>Menu Home</nav><script>var x=1</script><article><h1>Looze Cannon</h1><p>Looze Cannon is a rapper from Atlanta known for viral party anthems and comedic music videos.</p>
+    <p>Unrelated paragraph about something else entirely that goes on for a while here.</p></article><footer>© 2026</footer></html>`;
+  const t = pageText(html);
+  assert.ok(t.includes('Looze Cannon is a rapper') && !t.includes('Menu') && !t.includes('var x'));
+  assert.equal(excerpt(t, 'looze cannon rapper', 100), 'Looze Cannon is a rapper from Atlanta known for viral party anthems and comedic music videos.');
+  assert.equal(wikiURL('Big Michael (song)'), 'https://en.wikipedia.org/wiki/Big_Michael_(song)');
+});
+
+test('onTopic drops Wikipedia pages that only mention a query word', async () => {
+  const { onTopic } = await import('../server.mjs');
+  assert.deepEqual(onTopic([{ title: 'Tracy (name)' }, { title: 'Looze Cannon' }, { title: 'Cannon' }], 'Looze Cannon rapper').map((x) => x.title), ['Looze Cannon', 'Cannon']);
+});
+
+test('runAgent: a done the check keeps refusing stops early instead of looping to the step limit', async () => {
+  const { runAgent } = await import('../agent.mjs');
+  let calls = 0;
+  const llm = async () => { calls++; return { content: null, tool_calls: [{ id: `c${calls}`, type: 'function', function: { name: 'done', arguments: '{"summary":"Played it."}' } }] }; };
+  const bridge = { call: async (name) => (name === 'verify'
+    ? { ok: true, result: JSON.stringify([{ title: 'Some Song', paused: true }]) }
+    : { ok: true, result: '' }) };
+  const r = await runAgent({ goal: 'play some music', bridge, llm, signal: new AbortController().signal, onStep: () => {} });
+  assert.equal(r.status, 'failed');
+  assert.match(r.error, /still isn't done: nothing is playing/);
+  assert.equal(calls, 3);
 });
