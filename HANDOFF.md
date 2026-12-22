@@ -79,12 +79,10 @@ Still to do:
 2. **Fullscreen state in `look`;** finding a YouTube video is left to the model (`open` a search URL).
 3. Orbit doesn't send a `progressToken` yet, so it doesn't show the progress messages.
 
-## Open questions for Ken
+## Ken's answers (2026-12-23)
 
-- `departments/` (8 files of market research) is on this branch and would be public or shared with whoever
-  can see the repo after a push. Keep it there?
-- Not used any more, not deleted: `.venv` (240 MB), `models/` (11 MB), `~/.local/share/orbit-baby/models`
-  (9 MB) and `voices` (61 MB), and the key file `~/.config/orbit-baby/openrouter_key`. Remove them?
-- `claude-opus-5-6` is the default for an Anthropic key and needs 30-day data retention on the account. If
-  Claude declines a request, Orbit shows an error and does not retry on another model. Fine?
-- DuckDuckGo often blocks this machine. Is a SearXNG worth running for research?
+- `departments/` is removed, from this branch's history too (it was only in unpushed commits).
+- Removed: `.venv`, `models/`, `~/.local/share/orbit-baby/models` and `voices`, `~/.config/orbit-baby/openrouter_key`.
+  Kept: `~/.local/share/orbit-baby/profile`, the panel's browser profile, which is still used.
+- `claude-opus-5-6` stays the default for an Anthropic key. The 30-day retention note is unverified.
+- SearXNG: undecided, not set up.
