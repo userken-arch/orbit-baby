@@ -75,7 +75,9 @@ Done in fastagent on 2026-12-23 (branch `cowork`), tested through MCP by `tests/
 - **`notifications/cancelled`** stops a call that waits for the person within a second.
 
 Still to do:
-1. **fastagent's side of the chat link** (`claude/channel`, `fastagent-chat.sock`, `reply`, starting the face).
+1. ~~fastagent's side of the chat link~~ built 2026-12-23: `~/Projects/fastagent/claude-cowork.sh`. Tested
+   with `chatlink.mjs` and end to end with this server. Orbit's part still to do: Allow / Don't for an
+   `ask` in the panel, sending `{"type":"answer","id","allow"}` (fastagent accepts it now).
 2. **Fullscreen state in `look`;** finding a YouTube video is left to the model (`open` a search URL).
 3. Orbit doesn't send a `progressToken` yet, so it doesn't show the progress messages.
 
