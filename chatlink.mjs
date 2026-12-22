@@ -3,7 +3,8 @@
 // The contract is ~/Projects/fastagent/docs/orbit-contract.md ("The chat link"): one persistent
 // connection to $XDG_RUNTIME_DIR/fastagent-chat.sock, one JSON object per line.
 //   panel → fastagent   {"type":"say","text":"…"}
-//   fastagent → panel   {"type":"reply","text":"…"}, {"type":"status","text":"…"}
+//   fastagent → panel   {"type":"reply","text":"…"}, {"type":"status","text":"…"}, {"type":"progress","text":"…"}
+//                       (progress: Claude's own words while it works, from fastagent's cowork-hook.mjs)
 // `ask` / `answer` (permission prompts) are marked "later" there: until they are built, a question is
 // shown as a status that says where to answer it.
 //
@@ -30,7 +31,7 @@ export function createChatLink({ path = chatSocket(), onMessage, onChange = () =
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
         if (typeof m?.text !== 'string') continue;
-        if (m.type === 'reply' || m.type === 'status') onMessage({ type: m.type, text: m.text });
+        if (m.type === 'reply' || m.type === 'status' || m.type === 'progress') onMessage({ type: m.type, text: m.text });
         else if (m.type === 'ask') onMessage({ type: 'status', text: `Claude Code is asking: ${m.text} (answer it in Claude Code)` });
       }
       if (buf.length > MAX_LINE) s.destroy();

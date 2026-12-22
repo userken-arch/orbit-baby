@@ -745,10 +745,16 @@ async function runTask(goal, convo = '', capture = null) {
 // The chat is kept here, not in the page: replies arrive whenever Claude sends them, panel open or not.
 let link = null;
 export function chatAdd(claude, who, text, open, at = Date.now()) {
-  // A status is a passing "what's happening": the next line replaces it.
+  // A status is a passing "what's happening": the next line replaces it. Claude's words while it works
+  // ('progress') stay in the chat, as in the terminal.
   if (claude.chat.at(-1)?.who === 'status') claude.chat.pop();
   claude.chat = [...claude.chat, { who, text: String(text).slice(0, 20_000), at }].slice(-60);
-  claude.note = open || who === 'you' ? null : { who, text: String(text).slice(0, 300) };   // the orb shows it while the panel is closed
+  // The orb, while the panel is closed: the current line, and under it Claude's latest words in this turn.
+  if (who === 'you' || who === 'claude') claude.said = null;
+  if (who === 'progress') claude.said = String(text).slice(0, 300);
+  claude.note = open || who === 'you' ? null
+    : who === 'claude' ? { who, text: String(text).slice(0, 300) }
+    : { who: 'status', text: String(text).slice(0, 300), ...(who === 'status' && claude.said ? { said: claude.said } : {}) };
 }
 // A status on the orb means "what's happening now". If nothing follows for a minute (Claude finished without
 // answering in the panel), the orb goes back to idle instead of showing a stale line.
@@ -760,7 +766,7 @@ function expireStatus() {
 export function startLink(path) {
   return link = createChatLink({
     ...(path ? { path } : {}),
-    onMessage: (m) => { chatAdd(state.claude, m.type === 'reply' ? 'claude' : 'status', m.text, state.mode === 'open'); expireStatus(); broadcast(); },
+    onMessage: (m) => { chatAdd(state.claude, { reply: 'claude', progress: 'progress' }[m.type] || 'status', m.text, state.mode === 'open'); expireStatus(); broadcast(); },
     onChange: (up) => {
       state.claude.up = up;
       if (!up && state.claude.chat.at(-1)?.who === 'status') state.claude.chat.pop();   // nothing is happening any more

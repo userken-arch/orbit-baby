@@ -48,3 +48,17 @@ test('the kept chat: a status is replaced by what follows; the orb gets a note o
   chatAdd(c, 'claude', 'more', true, 4);
   assert.equal(c.note, null);
 });
+test("Claude's words while it works stay in the chat, and sit under the orb's current line", () => {
+  const c = { chat: [], note: null };
+  chatAdd(c, 'you', 'play it on spotify', true, 1);
+  chatAdd(c, 'progress', "No Spotify app is installed, so I'm using the web player.", false, 2);
+  assert.deepEqual(c.note, { who: 'status', text: "No Spotify app is installed, so I'm using the web player." });
+  chatAdd(c, 'status', 'Opening open.spotify.com', false, 3);
+  assert.deepEqual(c.note, { who: 'status', text: 'Opening open.spotify.com', said: "No Spotify app is installed, so I'm using the web player." });
+  chatAdd(c, 'status', 'Clicking “Play”', false, 4);
+  chatAdd(c, 'claude', 'Playing on Spotify.', false, 5);
+  assert.deepEqual(c.chat.map((m) => m.who), ['you', 'progress', 'claude']);
+  assert.deepEqual(c.note, { who: 'claude', text: 'Playing on Spotify.' });
+  chatAdd(c, 'you', 'thanks', true, 6); chatAdd(c, 'status', 'Reading the page', false, 7);
+  assert.deepEqual(c.note, { who: 'status', text: 'Reading the page' });       // last turn's words are gone
+});

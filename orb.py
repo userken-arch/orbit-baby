@@ -273,7 +273,7 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.box.remove_css_class("bad")
         reply = note.get("who") == "claude"
         self.now.set_text(" ".join(note.get("text", "").translate(PLAIN).split()))
-        self.goal.set_text("Claude answered. Click to read." if reply else "Claude Code is working")
+        self.goal.set_text("Claude answered. Click to read." if reply else " ".join(str(note.get("said") or "Claude Code is working").translate(PLAIN).split()))
         self.set_tooltip_text("Open the chat (Super+O)")
         self.orb.mood("done" if reply else "working")
         self.orb.pulse(0.3)
