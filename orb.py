@@ -29,6 +29,7 @@ import cairo  # noqa: E402
 PORT = int(os.environ.get("ORBIT_BABY_PORT", "7474"))
 BASE = f"http://127.0.0.1:{PORT}"
 MARGIN_BOTTOM = 22
+PLAIN = str.maketrans("", "", "*`#")      # one line has no room for Markdown
 REDUCE_MOTION = os.environ.get("ORBIT_BABY_REDUCE_MOTION") == "1"
 DODGE = os.environ.get("ORBIT_BABY_DODGE", "1") != "0"
 LOOK_EVERY = 0.6      # s between looks at the screen while things change under it
@@ -271,7 +272,7 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.show_capsule()
         self.box.remove_css_class("bad")
         reply = note.get("who") == "claude"
-        self.now.set_text(" ".join(note.get("text", "").split()))
+        self.now.set_text(" ".join(note.get("text", "").translate(PLAIN).split()))
         self.goal.set_text("Claude answered. Click to read." if reply else "Claude Code is working")
         self.set_tooltip_text("Open the chat (Super+O)")
         self.orb.mood("done" if reply else "working")

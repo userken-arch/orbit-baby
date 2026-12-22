@@ -57,3 +57,17 @@ test('screenshot and planning only when the question needs them', async () => {
   assert.ok(!refersBack('what was on the news today?'));
   assert.ok(refersBack('any news about her?'));
 });
+
+test('a task sees the screen only when the panel sent it with the picture on', async () => {
+  const { taskCapture } = await import('../server.mjs');
+  const st = { capture: { title: 'terminal' } };
+  assert.equal(taskCapture({ see: true }, st), st.capture);
+  for (const body of [{ see: false }, {}, undefined]) assert.equal(taskCapture(body, st), null);
+});
+
+test('the orb is told when a step is taking long, and never gets the picture itself', async () => {
+  const { publicState, state } = await import('../server.mjs');
+  Object.assign(state, { capture: { title: 't', class: 'c', jpeg: Buffer.from('x') }, task: { goal: 'g', status: 'running', steps: [], log: [], slow: true } });
+  try { const s = publicState(); assert.equal(s.task.slow, true); assert.ok(!('jpeg' in s.capture)); }
+  finally { Object.assign(state, { capture: null, task: null }); }
+});

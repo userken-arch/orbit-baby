@@ -388,7 +388,7 @@ async function ask(req, res) {
   if (body.route !== false && route(q) === 'do') {
     send({ type: 'handoff', goal: q });
     res.end();
-    runTask(q, convoFor(body.recent, shortLink)).catch((e) => console.error('task failed to start:', e.message));
+    runTask(q, convoFor(body.recent, shortLink), taskCapture(body, state)).catch((e) => console.error('task failed to start:', e.message));
     return;
   }
 
@@ -509,11 +509,11 @@ function broadcast() {
   const msg = `data: ${JSON.stringify(publicState())}\n\n`;
   for (const r of listeners) r.write(msg);
 }
-function publicState() {
+export function publicState() {
   const c = state.capture;
   const t = state.task;
   return { mode: state.mode, capture: c ? { title: c.title, class: c.class, at: c.at, w: c.w, h: c.h } : null,
-           task: t ? { goal: t.goal, waiting: t.waiting || 0, status: t.status, steps: t.steps.map(({ result, ...x }) => x), error: t.error, summary: t.summary, total_s: t.total_s, log: t.log.slice(-40)  } : null,
+           task: t ? { goal: t.goal, waiting: t.waiting || 0, slow: t.slow || false, status: t.status, steps: t.steps.map(({ result, ...x }) => x), error: t.error, summary: t.summary, total_s: t.total_s, log: t.log.slice(-40) } : null,
            claude: state.claude };
 }
 
@@ -652,7 +652,7 @@ async function open() {
 async function close(reason) {
   const pw = await pillWindow(); if (pw?.pinned) await unstick();
   if (state.mode === 'idle' || state.mode === 'working') return publicState();
-  state.mode = 'idle';
+  state.mode = 'idle'; state.capture = null;      // the picture lives only as long as the panel is open
   broadcast();
   await park();
   if (reason !== 'blur') await refocusPrev();   // clicked away: leave focus where the user put it
@@ -695,12 +695,17 @@ export function convoFor(recent, link = (u) => u) {
 const SLOW_STEP_MS = 5000;
 const mean = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
 
-async function runTask(goal, convo = '') {
+// A task gets the screenshot only when the panel sent it with the picture switched on (Alt+S). A goal
+// from anywhere else (/api/do) never does: the stored picture is whatever was last in front, maybe private.
+export const taskCapture = (body, st) => (body?.see === true ? st.capture : null);
+
+async function runTask(goal, convo = '', capture = null) {
   if (state.proc) throw new Error('a task is already running');
   const t0 = Date.now();
   const ctrl = new AbortController();
   state.proc = ctrl;
   state.task = { goal, status: 'planning', steps: [], log: [], error: null, summary: null, total_s: null };
+  state.capture = null;
   // Get out of the way: status capsule, hand focus back to the window you were on.
   state.mode = 'working'; broadcast();
   await park();
@@ -721,7 +726,7 @@ async function runTask(goal, convo = '') {
   let out;
   try {
     const mind = brain((sec) => { t.waiting = sec ? Math.round(sec) : 0; broadcast(); });
-    out = await runAgent({ goal, hands, brain: mind, capture: state.capture, signal: ctrl.signal, onStep, convo });
+    out = await runAgent({ goal, hands, brain: mind, capture, signal: ctrl.signal, onStep, convo });
     const { timing = [], usage = {} } = out;
     if (timing.length) console.log(`task ${out.status}: ${timing.length} steps, model ${mean(timing.map((x) => x.think))} ms/step, hands ${mean(timing.map((x) => x.act))} ms/step, tokens in ${usage.input} (cached ${usage.cached}) out ${usage.output}, ${mind.model}`);
   } catch (e) {
@@ -745,8 +750,9 @@ export function chatAdd(claude, who, text, open, at = Date.now()) {
   claude.chat = [...claude.chat, { who, text: String(text).slice(0, 20_000), at }].slice(-60);
   claude.note = open || who === 'you' ? null : { who, text: String(text).slice(0, 300) };   // the orb shows it while the panel is closed
 }
-function startLink() {
-  link = createChatLink({
+export function startLink(path) {
+  return link = createChatLink({
+    ...(path ? { path } : {}),
     onMessage: (m) => { chatAdd(state.claude, m.type === 'reply' ? 'claude' : 'status', m.text, state.mode === 'open'); broadcast(); },
     onChange: (up) => {
       state.claude.up = up;

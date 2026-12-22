@@ -313,7 +313,7 @@ function applyClaude(c) {
     sheet.hidden = up; claudeSheet.hidden = !up;
     if (up && controller) controller.abort();
     input.placeholder = up ? 'Message Claude Code' : 'Ask, or tell Orbit to do something';
-    lastH = 0; fit();
+    chatTools(); lastH = 0; fit();
   }
   const chat = c?.chat || [];
   if (JSON.stringify(chat) === JSON.stringify(claudeChat)) return;
