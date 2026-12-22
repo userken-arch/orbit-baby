@@ -750,10 +750,17 @@ export function chatAdd(claude, who, text, open, at = Date.now()) {
   claude.chat = [...claude.chat, { who, text: String(text).slice(0, 20_000), at }].slice(-60);
   claude.note = open || who === 'you' ? null : { who, text: String(text).slice(0, 300) };   // the orb shows it while the panel is closed
 }
+// A status on the orb means "what's happening now". If nothing follows for a minute (Claude finished without
+// answering in the panel), the orb goes back to idle instead of showing a stale line.
+const STATUS_TTL_MS = 60_000;
+function expireStatus() {
+  const n = state.claude.note; if (n?.who !== 'status') return;
+  setTimeout(() => { if (state.claude.note === n) { state.claude.note = null; broadcast(); } }, STATUS_TTL_MS).unref?.();
+}
 export function startLink(path) {
   return link = createChatLink({
     ...(path ? { path } : {}),
-    onMessage: (m) => { chatAdd(state.claude, m.type === 'reply' ? 'claude' : 'status', m.text, state.mode === 'open'); broadcast(); },
+    onMessage: (m) => { chatAdd(state.claude, m.type === 'reply' ? 'claude' : 'status', m.text, state.mode === 'open'); expireStatus(); broadcast(); },
     onChange: (up) => {
       state.claude.up = up;
       if (!up && state.claude.chat.at(-1)?.who === 'status') state.claude.chat.pop();   // nothing is happening any more
@@ -882,7 +889,12 @@ export function createApp() {
       if (url.pathname === '/api/say' && req.method === 'POST') {
         // This becomes Ken's own words in Claude Code, so only the panel's page may send it.
         if (!origin) return json(res, 403, { error: 'only the panel can speak' });
-        const r = sayToClaude(JSON.parse(await readBody(req) || '{}').text);
+        const text = JSON.parse(await readBody(req) || '{}').text;
+        // Sent: the panel folds into the orb, which shows what Claude is doing and then its answer (orb.py),
+        // and your window gets the keyboard back. Only when the link is up, so words are never lost.
+        if (link?.up && String(text || '').trim() && state.mode === 'open') await close('sent');
+        const r = sayToClaude(text);
+        if (r.ok && state.mode !== 'open') { state.claude.note = { who: 'status', text: 'Sent to Claude Code' }; expireStatus(); broadcast(); }
         return json(res, r.error ? 409 : 200, r);
       }
       if (url.pathname === '/api/clear' && req.method === 'POST') { state.claude.chat = []; state.claude.note = null; broadcast(); return json(res, 200, { ok: true }); }
