@@ -63,7 +63,8 @@ export function createMcp({ command, args = [], env = {}, name = 'orbit-baby', c
       await this.connect();
       const r = await request('tools/call', { name: tool, arguments: args }, { signal });
       const parts = r.content || [];
-      return { ok: !r.isError, text: parts.filter((c) => c.type === 'text').map((c) => c.text).join('\n'),
+      // outcome: fastagent's code for an answer that isn't a failure (person_denied, cancelled, ...), or null.
+      return { ok: !r.isError, outcome: r.structuredContent?.outcome ?? null, text: parts.filter((c) => c.type === 'text').map((c) => c.text).join('\n'),
         images: parts.filter((c) => c.type === 'image').map(({ data, mimeType }) => ({ data, mimeType })) };
     },
     close() { proc?.stdin.end(); proc?.kill(); },

@@ -10,7 +10,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   const { name, arguments: a } = m.params;
   if (name === 'echo') return setTimeout(() => ok({ content: [{ type: 'text', text: a.text }] }), a.ms || 0);
   if (name === 'picture') return ok({ content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }, { type: 'text', text: '2x2' }] });
-  if (name === 'refuse') return ok({ content: [{ type: 'text', text: 'The person did not allow it (Send: it would send something).' }], isError: true });
+  if (name === 'refuse') return ok({ content: [{ type: 'text', text: 'The person did not allow it (Send: it would send something).' }], isError: true, structuredContent: { outcome: 'person_denied' } });
   if (name === 'die') return process.exit(3);
   if (name === 'hang') return;
   out({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: `unknown tool ${name}` } });

@@ -63,21 +63,21 @@ the daily browser the click step took 8.1 s against about 1 s headless; I did no
 
 ## What fastagent still has to do
 
-1. **Its side of the chat link:** declare `claude/channel`, listen on `$XDG_RUNTIME_DIR/fastagent-chat.sock`
-   (0600), offer a `reply` tool, start the face with `bin/orbit-baby start`. `dev/fake-chat.mjs` shows the
-   behaviour Orbit was tested with. Orbit reconnects every 1.5 s. An `ask` is shown as "answer it in Claude
-   Code"; Orbit does not send `answer` yet.
-2. **Tools Orbit lost with its bridge:** scroll, close tab, launch an app, media play / pause / pause all,
-   find a YouTube video, fullscreen. The daemon already has media, close, wheel and fullscreen commands;
-   they aren't offered over MCP.
-3. **The terminal rule:** don't screenshot or type into a terminal unless the goal asks for it. Orbit's old
-   bridge enforced this; now Orbit only tells the model, so it belongs in fastagent.
-4. **A structured "the person said no"** in tool results. Orbit matches the wording (`personSaidNo` in
-   `agent.mjs`), so rewording those messages would break it.
-5. **Progress while a call waits for a person.** Orbit can only guess after 5 s.
-6. **Honour `notifications/cancelled`:** after Stop in Orbit, a call already under way may still act.
-7. **End co-working over MCP,** so the bar leaves when the task is done.
-8. **Media state for every tab, and fullscreen state, in `look`:** Orbit's done-check sees only the current tab.
+Done in fastagent on 2026-12-23 (branch `cowork`), tested through MCP by `tests/mcp-handover.mjs` (18/18):
+- **Tools:** `scroll` (browser and apps), `tabs` close (only tabs fastagent opened), `windows` launch,
+  `media` (state of every tab, play, pause, pause_all, fullscreen), `say {end:true}` removes the bar;
+  `tabs` marks tabs playing media with ♪.
+- **The terminal rule,** in fastagent: typing, keys or a screenshot that includes a terminal ask the person.
+- **A structured no:** `structuredContent.outcome` (person_denied, person_stopped, person_paused,
+  person_switched, no_answer, not_yours, page_changed, cancelled). Orbit now reads it: `personSaidNo` goes
+  by the code (`mcp.mjs` passes `outcome` through), and its wording match is gone.
+- **Progress** while a call waits on the person (`notifications/progress` when a `progressToken` is sent).
+- **`notifications/cancelled`** stops a call that waits for the person within a second.
+
+Still to do:
+1. **fastagent's side of the chat link** (`claude/channel`, `fastagent-chat.sock`, `reply`, starting the face).
+2. **Fullscreen state in `look`;** finding a YouTube video is left to the model (`open` a search URL).
+3. Orbit doesn't send a `progressToken` yet, so it doesn't show the progress messages.
 
 ## Open questions for Ken
 

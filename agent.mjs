@@ -58,10 +58,10 @@ export function describeCall(name, a = {}, elements = new Map()) {
 }
 const ELEMENT = /^\s*\[(\d+)\] ([\w ]+?) (["'])(.*?)\3/;    // "…" from the browser, '…' from the desktop
 
-// fastagent's words when the person refused, pressed Stop, paused, or didn't answer. The task ends
-// here, in code: whether to respect a no must not be the model's decision.
-const PERSON_SAID_NO = /^(?:The person (?:did not allow|pressed Stop|paused)|No answer from the person|Needs the person's yes|Stopped before .*the person switched)/;
-export const personSaidNo = (result) => PERSON_SAID_NO.test(String(result || ''));
+// fastagent's codes for: the person refused, pressed Stop, paused, didn't answer, switched windows, or the
+// tab is theirs to close. The task ends here, in code: whether to respect a no must not be the model's decision.
+const PERSON_SAID_NO = new Set(['person_denied', 'person_stopped', 'person_paused', 'person_switched', 'no_answer', 'not_yours']);
+export const personSaidNo = (r) => PERSON_SAID_NO.has(r?.outcome);
 
 const DEICTIC = /\b(this|that|these|here|screen|window|it)\b/i;   // the goal points at what's on screen
 const short = (s, n) => (s.length > n ? s.slice(0, n) + ' …' : s);
@@ -132,7 +132,7 @@ export async function runAgent({ goal, hands, brain, capture, signal, onStep, co
     timing.push({ step, tool: name, think, act });
     onStep({ i: step, label, tool: name, ok: r.ok, ms: act, result: short(r.text, 300) });
     if (signal.aborted) return end(stopped);
-    if (!r.ok && personSaidNo(r.text)) return end({ status: 'stopped', error: r.text });
+    if (!r.ok && personSaidNo(r)) return end({ status: 'stopped', error: r.text });
 
     if (!['say', 'tabs', 'windows', 'screenshot'].includes(name)) lastApp = args.app || null;
     const page = name === 'look' && r.ok ? r.text : r.page;

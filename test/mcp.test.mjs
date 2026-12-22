@@ -14,8 +14,8 @@ test('connects once, lists tools, and matches answers to questions that overlap'
   assert.equal(slow.text, 'slow'); assert.equal(quick.text, 'quick');
 });
 test('pictures come through; a tool that fails is an answer, an unknown tool an exception', async () => {
-  assert.deepEqual(await mcp.call('picture'), { ok: true, text: '2x2', images: [{ data: 'AAAA', mimeType: 'image/png' }] });
-  assert.equal((await mcp.call('refuse')).ok, false);
+  assert.deepEqual(await mcp.call('picture'), { ok: true, outcome: null, text: '2x2', images: [{ data: 'AAAA', mimeType: 'image/png' }] });
+  assert.deepEqual(await mcp.call('refuse').then(({ ok, outcome }) => ({ ok, outcome })), { ok: false, outcome: 'person_denied' });
   await assert.rejects(mcp.call('nope'), /unknown tool/);
 });
 test('a stopped task stops waiting; a server that dies fails its calls and is started again', async () => {

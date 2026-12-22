@@ -29,18 +29,17 @@ test('acts with the tools fastagent lists, and ends with done', async () => {
 });
 
 test("the person's no ends the task in code: the model gets no further turn", async () => {
-  const p = parts([['click', { target: 'Send' }], ['click', { target: 'Submit' }]], () => ({ ok: false, text: DENIED }));
+  const p = parts([['click', { target: 'Send' }], ['click', { target: 'Submit' }]], () => ({ ok: false, outcome: 'person_denied', text: DENIED }));
   const out = await run(p);
   assert.equal(out.status, 'stopped'); assert.match(out.error, /did not allow/);
   assert.equal(p.ran.length, 1); assert.equal(p.told.length, 0);
 });
 
-test('personSaidNo: every way a person says no in fastagent, and not ordinary failures', () => {
-  for (const t of [DENIED, 'The person pressed Stop in this tab. Do nothing more here.', 'The person paused the agent in this tab (Pause) and has not resumed.',
-    "The person paused fastagent and didn't resume within 180 s; nothing was done.", 'No answer from the person in 180 s (x: it would y); nothing was done.',
-    "Needs the person's yes (it would send), and co-working is off here", 'Stopped before typing: the person switched to foot. Nothing was typed there.'])
-    assert.ok(personSaidNo(t), t);
-  for (const t of ['click: no control named "The person"', 'fill_form never presses "Submit": that is the person\'s step', '']) assert.ok(!personSaidNo(t), t);
+test('personSaidNo: goes by fastagent\'s code, not its wording', () => {
+  for (const outcome of ['person_denied', 'person_stopped', 'person_paused', 'person_switched', 'no_answer', 'not_yours'])
+    assert.ok(personSaidNo({ ok: false, outcome, text: 'anything' }), outcome);
+  for (const r of [{ ok: false, outcome: null, text: DENIED }, { ok: false, outcome: 'cancelled', text: 'x' }, { ok: false, text: 'no control 9' }, null])
+    assert.ok(!personSaidNo(r), JSON.stringify(r));
 });
 
 test('an ordinary failure goes back to the model as an error', async () => {
