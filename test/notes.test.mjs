@@ -41,7 +41,7 @@ test('shortLink gives the agent a short, stable alias for a long source URL', as
 });
 
 test('Groq "request too large" asks for less; errors hide account ids', async () => {
-  const { tokenCap, modelError } = await import('../server.mjs');
+  const { tokenCap, modelError } = await import('../brain.mjs');
   const txt = JSON.stringify({ error: { message: 'Request too large for model `qwen/qwen3.8-27b` in organization `org_EXAMPLE` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1600.' } });
   assert.equal(tokenCap(txt), 900);
   assert.equal(tokenCap('{"error":{"message":"Rate limit reached, try again in 2s"}}'), 0);

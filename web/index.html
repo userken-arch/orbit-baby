@@ -51,7 +51,8 @@
     padding: 22px 28px 6px 76px;
     scrollbar-width: thin; scrollbar-color: var(--veil) transparent;
   }
-  .sheet:empty { display: none; }
+  .sheet:empty, .sheet[hidden] { display: none; }
+  body[data-claude] #web, body[data-claude] #see { display: none; }   /* Claude mode sends words, nothing else */
   .turn { animation: arrive .22s cubic-bezier(.2, .9, .3, 1); }
   .turn + .turn { margin-top: 22px; }
   @keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
@@ -116,6 +117,7 @@
 
   <div class="view open">
     <section class="sheet" id="sheet" role="log" aria-live="polite" aria-label="Answers"></section>
+    <section class="sheet" id="claudeSheet" role="log" aria-live="polite" aria-label="Claude Code" hidden></section>
     <div class="row" id="row">
       <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Message Orbit">
       <button class="tool" id="see" type="button" aria-pressed="true" hidden><img id="thumb" alt=""></button>
@@ -264,7 +266,6 @@ const sheet = $('sheet'), input = $('q'), seeBtn = $('see'), webBtn = $('web');
 let history = [], controller = null, mode = 'idle', capture = null, see = false, shownTask = null, openedAt = 0;
 let web = localStorage.getItem('orbit-baby-web') === '1';
 
-input.placeholder = 'Ask, or tell Orbit to do something';
 const setWeb = (on) => { web = on; webBtn.setAttribute('aria-pressed', String(on)); localStorage.setItem('orbit-baby-web', on ? '1' : '0'); };
 const setSee = (on) => {
   see = on && !!capture; seeBtn.setAttribute('aria-pressed', String(see));
@@ -279,7 +280,6 @@ function renderWork(t) {
   const now = {
     planning: 'Working out the steps…',
     running: last ? `${last.label[0].toUpperCase()}${last.label.slice(1)}…` : 'Starting…',
-    failing: 'Something went wrong, undoing…',
     done: `Done in ${t.total_s ?? '?'} s`,
     failed: `Couldn't finish. Click for details.`,
     stopped: 'Stopped. Click for details.',
@@ -299,7 +299,52 @@ function showTaskLog(t) {
   sheet.append(turn);
 }
 
+/* ===================== Claude mode ===================== */
+// While fastagent's chat link is up, this panel is a window onto your Claude Code session: the server
+// keeps that chat (replies can arrive with the panel closed) and this draws it. Orbit's own
+// conversation stays in its own sheet and comes back when the link goes.
+const claudeSheet = $('claudeSheet');
+let claude = false, claudeChat = [];
+const shownSheet = () => (claude ? claudeSheet : sheet);
+function applyClaude(c) {
+  const up = !!c?.up;
+  if (up !== claude || !input.placeholder) {
+    claude = up; document.body.toggleAttribute('data-claude', up);
+    sheet.hidden = up; claudeSheet.hidden = !up;
+    if (up && controller) controller.abort();
+    input.placeholder = up ? 'Message Claude Code' : 'Ask, or tell Orbit to do something';
+    lastH = 0; fit();
+  }
+  const chat = c?.chat || [];
+  if (JSON.stringify(chat) === JSON.stringify(claudeChat)) return;
+  claudeChat = chat; claudeSheet.replaceChildren();
+  let turn = null;
+  for (const m of chat) {
+    if (m.who === 'you' || !turn) {
+      turn = document.createElement('article'); turn.className = 'turn'; turn.style.animation = 'none';
+      claudeSheet.append(turn);
+    }
+    const el = document.createElement('div');
+    if (m.who === 'you') { el.className = 'q'; el.textContent = m.text; }
+    else if (m.who === 'claude') { el.className = 'a'; el.innerHTML = md(m.text); }
+    else { el.className = 'a'; el.innerHTML = `<p class="wait">${esc(m.text)}</p>`; }
+    turn.append(el);
+  }
+  claudeSheet.scrollTop = claudeSheet.scrollHeight;
+  const last = chat.at(-1)?.who;
+  if (mode === 'open') Orb.set(last === 'claude' || !last ? 'listening' : 'thinking');
+  chatTools(); fit();
+}
+async function sayToClaude(text) {
+  const r = await post('/api/say', { text }).catch(() => null);
+  if (r?.ok) return;
+  const why = r ? (await r.json().catch(() => ({}))).error : "Orbit's server didn't answer.";
+  if (!input.value) input.value = text;       // not sent: give the words back
+  toast(why || "That wasn't sent.", true);
+}
+
 function applyState(s) {
+  applyClaude(s.claude);
   const opening = s.mode === 'open' && mode !== 'open';
   if (opening) {
     if (Date.now() - chatAt > CHAT_TTL) reset(false); else { input.value = ''; if (controller) controller.abort(); }
@@ -312,7 +357,7 @@ function applyState(s) {
   mode = s.mode; document.body.dataset.mode = mode; seatOrb();
   if (mode === 'working') renderWork(s.task);
   else if (mode === 'open') {
-    if (opening) { if (capture) Orb.look(); Orb.set('listening'); setTimeout(() => { sheet.scrollTop = sheet.scrollHeight; }, 200); }
+    if (opening) { if (capture) Orb.look(); Orb.set('listening'); setTimeout(() => { shownSheet().scrollTop = shownSheet().scrollHeight; }, 200); }
     lastH = 0; input.focus(); fit();
   }
   else { if (controller) controller.abort(); Orb.set('idle'); input.blur(); }
@@ -329,13 +374,15 @@ function fit() {
   if (mode !== 'open') return;
   clearTimeout(sizeTimer);
   sizeTimer = setTimeout(() => {
-    const want = Math.ceil(64 + (sheet.childElementCount ? sheet.scrollHeight : 0));
+    const want = Math.ceil(64 + (shownSheet().childElementCount ? shownSheet().scrollHeight : 0));
     if (Math.abs(want - lastH) < 4) return;
     lastH = want; post('/api/size', { h: want }).catch(() => {});
   }, 50);
 }
-new ResizeObserver(fit).observe(sheet);
-new MutationObserver(fit).observe(sheet, { childList: true, subtree: true, characterData: true });
+for (const el of [sheet, claudeSheet]) {
+  new ResizeObserver(fit).observe(el);
+  new MutationObserver(fit).observe(el, { childList: true, subtree: true, characterData: true });
+}
 
 /* ===================== small, safe Markdown ===================== */
 function inline(s, sources) {
@@ -418,6 +465,7 @@ async function ask(q) {
 }
 
 function reset(focus = true) {
+  if (claude) { if (focus) { post('/api/clear'); input.value = ''; input.focus(); } return; }
   if (controller) controller.abort();
   history = []; turns = []; chatAt = 0; localStorage.removeItem(CHAT_KEY); chatTools();
   sheet.replaceChildren(); input.value = ''; fit();
@@ -445,16 +493,22 @@ function remember(t) {
   chatAt = Date.now(); chatTools();
   try { localStorage.setItem(CHAT_KEY, JSON.stringify({ at: chatAt, turns })); } catch {}
 }
-function chatTools() { $('saveChat').hidden = $('clearChat').hidden = !turns.length; }
+const claudeTurns = () => claudeChat.reduce((out, m) => {
+  if (m.who === 'you') out.push({ q: m.text, a: '' });
+  else if (m.who === 'claude') { if (!out.length) out.push({ q: 'Claude Code', a: '' }); out.at(-1).a += (out.at(-1).a ? '\n\n' : '') + m.text; }
+  return out;
+}, []);
+function chatTools() { $('saveChat').hidden = $('clearChat').hidden = !(claude ? claudeChat.length : turns.length); }
 function toast(text, err = false) {
   const el = document.createElement('p'); el.className = 'toast' + (err ? ' err' : ''); el.textContent = text;
-  sheet.append(el); sheet.scrollTop = sheet.scrollHeight;
+  shownSheet().append(el); shownSheet().scrollTop = shownSheet().scrollHeight;
   setTimeout(() => { el.remove(); fit(); }, 6000);
 }
 async function saveChat() {
-  if (!turns.length) return;
+  const kept = claude ? claudeTurns() : turns;
+  if (!kept.length) return;
   try {
-    const r = await post('/api/notes', { turns });
+    const r = await post('/api/notes', { turns: kept });
     const out = r.json ? await r.json() : r;
     if (out.error) throw new Error(out.error);
     toast(`Saved to ${out.shown}`);
@@ -492,6 +546,7 @@ input.addEventListener('input', () => { if (!controller) Orb.pulse(0.04); });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && input.value.trim()) {
     let q = input.value.trim(); input.value = ''; shownTask = null;
+    if (claude) { sayToClaude(q); return; }
     // A failed question never joins the conversation, so "try again" alone meant nothing to the
     // model (it answered about the screen instead): re-ask the question that failed.
     if (lastFailed && RETRY_RE.test(q)) q = lastFailed;

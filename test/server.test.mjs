@@ -38,12 +38,10 @@ test('server rejects foreign Host and Origin (rebinding/CSRF guard)', async () =
   } finally { srv.close(); }
 });
 
-test('searchProvider picks configured backends before DuckDuckGo', async () => {
+test('searchProvider: keyless either way', async () => {
   const { searchProvider } = await import('../server.mjs');
   assert.equal(searchProvider({}), 'duckduckgo');
-  assert.equal(searchProvider({ ORBIT_BABY_TAVILY_KEY: 'k' }), 'tavily');
-  assert.equal(searchProvider({ ORBIT_BABY_BRAVE_KEY: 'k', ORBIT_BABY_TAVILY_KEY: 'k' }), 'brave');
-  assert.equal(searchProvider({ ORBIT_BABY_SEARXNG_URL: 'http://s', ORBIT_BABY_BRAVE_KEY: 'k' }), 'searxng');
+  assert.equal(searchProvider({ ORBIT_BABY_SEARXNG_URL: 'http://s' }), 'searxng');
 });
 
 test('pickTarget: most recent visible non-pill window', async () => {
@@ -64,22 +62,6 @@ test('luaStr escapes quotes, backslashes and control chars', async () => {
   assert.equal(luaStr('a"b\\c\nd'), '"a\\"b\\\\c d"');
 });
 
-test('parseFastagentLine tracks steps, pass and failure', async () => {
-  const { parseFastagentLine } = await import('../server.mjs');
-  const t = { steps: [], status: 'planning', error: null };
-  parseFastagentLine('[fastagent-stream] streaming start (desktop snapshot lazy on first non-browser step)', t);
-  parseFastagentLine('[fastagent-stream] [0] browser_pause_all_media ok (0.12s) {"x":1}', t);
-  parseFastagentLine('[fastagent-stream] [1] vk_type ok (0.60s)', t);
-  assert.equal(t.status, 'running');
-  assert.deepEqual(t.steps.map((s) => [s.i, s.label]), [[1, 'pause all media'], [2, 'type']]);
-  parseFastagentLine('STREAM BENCH ttfa_s=0.4 planner_first_step_s=0.41 total_s=2.64 steps=2 model=x', t);
-  parseFastagentLine('RUN PASS (streaming)', t);
-  assert.equal(t.status, 'done'); assert.equal(t.total_s, 2.64);
-  const f = { steps: [], status: 'planning', error: null };
-  parseFastagentLine('STREAM RUN FAILED: step 2: vk_type refused', f);
-  assert.equal(f.status, 'failed'); assert.match(f.error, /refused/);
-});
-
 test('route: actions go to fastagent, questions get answers', async () => {
   const { route } = await import('../server.mjs');
   const doing = ['play me shenseea sidechick song on youtube in full screen', 'can you open my homelab repo?',
@@ -94,10 +76,10 @@ test('route: actions go to fastagent, questions get answers', async () => {
 test('describeCall writes status lines from the call', async () => {
   const { describeCall } = await import('../agent.mjs');
   const el = new Map([[16, 'Willy Paul & JZyNo - KUU KUU (Official Lyric Video)']]);
-  assert.equal(describeCall('browser', { action: 'open', url: 'https://www.youtube.com/results?search_query=willy+paul' }), 'Searching youtube.com for “willy paul”');
-  assert.match(describeCall('browser', { action: 'click', id: 16 }, el), /^Clicking “Willy Paul & JZyNo/);
-  assert.equal(describeCall('media', { action: 'fullscreen' }), 'Going fullscreen');
-  assert.equal(describeCall('desktop', { action: 'key', key: 'F11', mods: 'ctrl' }), 'Pressing ctrl+F11');
+  assert.equal(describeCall('open', { url: 'https://www.youtube.com/results?search_query=willy+paul' }), 'Searching youtube.com for “willy paul”');
+  assert.match(describeCall('click', { target: 16 }, el), /^Clicking “Willy Paul & JZyNo/);
+  assert.equal(describeCall('click', { target: 'Save', app: 'gedit' }), 'Clicking “Save” in gedit');
+  assert.equal(describeCall('key', { keys: 'ctrl+F11' }), 'Pressing ctrl+F11');
 });
 
 test('judgeDone: claims are checked against real media state', async () => {
@@ -143,18 +125,15 @@ test('done-gate: system-media entries (fullscreen unknown) are not held to the f
 });
 
 test('checkDone: lets done through when it cannot measure, but marks it unverified', async () => {
-  const bridge = (r) => ({ call: async () => r });
-  assert.deepEqual(await checkDone('play suzana', bridge({ ok: false, result: 'ERROR' })), { unverified: 'that it is playing' });
-  assert.deepEqual(await checkDone('pause the music', bridge({ ok: false })), { unverified: 'that everything is paused' });
-  const playing = JSON.stringify([{ title: 'Sauti Sol - Suzanna', paused: false, fullscreen: null }]);
-  assert.deepEqual(await checkDone('play suzana by sauti sol', bridge({ ok: true, result: playing })), { unverified: null });
-  assert.ok((await checkDone('play willy paul', bridge({ ok: true, result: playing }))).problem);
-  assert.deepEqual(await checkDone('what is the weather', bridge({ ok: false })), {});
-});
-
-test('describeCall shows what gets typed and media find', () => {
-  assert.equal(describeCall('desktop', { action: 'type', text: 'hello', window: 'foot' }), 'Typing “hello” into foot');
-  assert.equal(describeCall('media', { action: 'find', query: 'suzana sauti sol' }), 'Finding “suzana sauti sol”');
+  const hands = (ok, text = '') => ({ call: async () => ({ ok, text }) });
+  assert.deepEqual(await checkDone('play suzana', hands(false)), { unverified: 'that it is playing' });
+  assert.deepEqual(await checkDone('pause the music', hands(false)), { unverified: 'that everything is paused' });
+  const playing = 'Sauti Sol - Suzanna | https://youtube.com/x\nmedia: video playing at 3s';
+  assert.deepEqual(await checkDone('play suzana by sauti sol', hands(true, playing)), { unverified: null });
+  assert.deepEqual(await checkDone('play suzana by sauti sol', hands(true, playing), { app: 'spotify' }), { unverified: 'that it is playing' });
+  assert.ok((await checkDone('play willy paul', hands(true, playing))).problem);
+  assert.ok((await checkDone('pause this song', hands(true, playing))).problem);
+  assert.deepEqual(await checkDone('what is the weather', hands(false)), {});
 });
 
 test('research: intent, query plans, merging, safe fetching, page excerpts', async () => {
@@ -192,13 +171,11 @@ test('onTopic drops Wikipedia pages that only mention a query word', async () =>
 
 test('runAgent: a done the check keeps refusing stops early instead of looping to the step limit', async () => {
   const { runAgent } = await import('../agent.mjs');
-  let calls = 0;
-  const llm = async () => { calls++; return { content: null, tool_calls: [{ id: `c${calls}`, type: 'function', function: { name: 'done', arguments: '{"summary":"Played it."}' } }] }; };
-  const bridge = { call: async (name) => (name === 'verify'
-    ? { ok: true, result: JSON.stringify([{ title: 'Some Song', paused: true }]) }
-    : { ok: true, result: '' }) };
-  const r = await runAgent({ goal: 'play some music', bridge, llm, signal: new AbortController().signal, onStep: () => {} });
+  let turns = 0;
+  const brain = { converse: () => ({ usage: {}, next: async () => ({ calls: [{ id: `c${++turns}`, name: 'done', args: { summary: 'Played it.' } }] }), results() {}, say() {} }) };
+  const hands = { connect: async () => ({ tools: [] }), call: async () => ({ ok: true, text: 'Some Song | https://y\nmedia: video paused at 0s' }) };
+  const r = await runAgent({ goal: 'play some music', hands, brain, signal: new AbortController().signal, onStep: () => {} });
   assert.equal(r.status, 'failed');
   assert.match(r.error, /still isn't done: nothing is playing/);
-  assert.equal(calls, 3);
+  assert.equal(turns, 3);
 });

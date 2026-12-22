@@ -19,7 +19,6 @@ import json, math, os, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sentinel  # noqa: E402
-import capsule_ui  # noqa: E402
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -177,9 +176,7 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.now = Gtk.Label(xalign=0, ellipsize=3); self.now.add_css_class("now")
         self.goal = Gtk.Label(xalign=0, ellipsize=3); self.goal.add_css_class("goal")
         self.text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-        self.ask = capsule_ui.ask_row()
-        self.text.append(self.now); self.text.append(self.goal); self.text.append(self.ask); self.text.set_hexpand(True)
-        self.hl = None                     # capsule_ui.Highlight, set by main()
+        self.text.append(self.now); self.text.append(self.goal); self.text.set_hexpand(True)
         self.box = Gtk.Box(spacing=12)
         self.box.append(self.area); self.box.append(self.text)
         self.set_child(self.box)
@@ -192,7 +189,7 @@ class OrbWindow(Gtk.ApplicationWindow):
         motion.connect("leave", lambda *_: self._hover(False))
         self.add_controller(motion)
 
-        self.mode = None
+        self.mode = self.note = None
         self.show_idle()
         self.add_tick_callback(self._tick)
 
@@ -205,7 +202,7 @@ class OrbWindow(Gtk.ApplicationWindow):
     def _hover(self, on):
         self.hovered = on
         self.orb.swell_target = 1.05 if on else 1.0
-        if self.mode == "idle":
+        if self.mode == "idle" and not self.note:
             self.orb.mood("hover" if on else "idle")
 
     def _tick(self, *_):
@@ -262,19 +259,32 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.set_tooltip_text("Open Orbit (Super+O)")
         self.orb.mood("idle")
 
-    def show_work(self, task):
+    def show_capsule(self):
         self.box.add_css_class("capsule")
         self.text.set_visible(True)
         self.area.set_size_request(self.WORK_ORB, 56)
         self.box.set_size_request(420, 56)
         self.set_default_size(1, 1)        # shrink to the capsule, not the idle surface
+
+    def show_note(self, note):
+        """Claude mode with the panel closed: what Claude said or is doing. A click opens the chat."""
+        self.show_capsule()
+        self.box.remove_css_class("bad")
+        reply = note.get("who") == "claude"
+        self.now.set_text(" ".join(note.get("text", "").split()))
+        self.goal.set_text("Claude answered. Click to read." if reply else "Claude Code is working")
+        self.set_tooltip_text("Open the chat (Super+O)")
+        self.orb.mood("done" if reply else "working")
+        self.orb.pulse(0.3)
+
+    def show_work(self, task):
+        self.show_capsule()
         status = task.get("status")
         steps = task.get("steps") or []
         last = steps[-1]["label"] if steps else None
         now = {
             "planning": "Working out the steps…",
             "running": (last[:1].upper() + last[1:] + "…") if last else "Starting…",
-            "failing": "Something went wrong, undoing…",
             "done": task.get("summary") or f"Done in {task.get('total_s', '?')} s",
             "failed": task.get("error") or "Couldn't finish.",
             "stopped": "Stopped.",
@@ -286,31 +296,32 @@ class OrbWindow(Gtk.ApplicationWindow):
             sub = "Click to see what happened"
         if task.get("waiting") and status in ("planning", "running"):
             now = f"Waiting for the model ({task['waiting']} s)…"
-        if capsule_ui.asking(task):
-            now, sub = capsule_ui.ask_text(task)
-        self.ask.set_visible(bool(capsule_ui.asking(task)))
+        elif task.get("slow") and status == "running":
+            sub = "Still waiting. Is fastagent's bar asking you something?"
         self.now.set_text(now); self.goal.set_text(sub)
         bad = status in ("failed", "stopped")
         (self.box.add_css_class if bad else self.box.remove_css_class)("bad")
-        self.set_tooltip_text({"done": "Dismiss", "failed": "Show what happened", "stopped": "Show what happened", "confirm": "Allow it, or stop the task"}.get(status, "Click to stop"))
+        self.set_tooltip_text({"done": "Dismiss", "failed": "Show what happened", "stopped": "Show what happened"}.get(status, "Click to stop"))
         self.orb.mood("done" if status == "done" else "error" if bad else "working")
         if status == "running":
             self.orb.pulse(0.2)
 
     def apply(self, s):
         mode = s.get("mode")
-        if self.hl:
-            self.hl.update(s.get("task") if mode == "working" else None)
+        note = (s.get("claude") or {}).get("note") if mode == "idle" else None
         if mode == "open":
             self.set_visible(False)
         else:
             if mode == "working" and s.get("task"):
                 self.show_work(s["task"])
-            elif mode == "idle" and self.mode != "idle":
+            elif note:
+                if note != self.note:
+                    self.show_note(note)
+            elif mode == "idle" and (self.mode != "idle" or self.note):
                 self.box.set_size_request(-1, -1)
                 self.show_idle()
             self.set_visible(not (self.away and self.alpha < 0.05))
-        self.mode = mode
+        self.mode, self.note = mode, note
         return GLib.SOURCE_REMOVE
 
 
@@ -361,7 +372,6 @@ def main():
     def activate(a):
         win = OrbWindow(a)
         win.present()
-        win.hl = capsule_ui.Highlight(a)
         threading.Thread(target=listen, args=(win,), daemon=True).start()
         if DODGE:
             threading.Thread(target=watch, args=(win,), daemon=True).start()

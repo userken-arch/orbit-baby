@@ -7,8 +7,12 @@
 //   node server.mjs            # serve on 127.0.0.1:7474
 //   curl -s localhost:7474/api/toggle   # open/close the pill (bind this to a key)
 //
-// Env: ORBIT_BABY_PORT, ORBIT_BABY_BASE_URL (OpenAI-compatible, default Groq),
-//      ORBIT_BABY_MODEL, ORBIT_BABY_API_KEY | GROQ_API_KEY | key file (see keyFile()).
+// Two editions, one panel:
+//   Claude mode   fastagent's chat socket is up: what you type goes to your Claude Code session. No key.
+//   standalone    Orbit answers and acts itself with one API key (brain.mjs).
+// Either way the hands, the ring, the bar and the Allow question are fastagent's.
+//
+// Env: ORBIT_BABY_PORT, ORBIT_BABY_API_KEY or a key file, ORBIT_BABY_MODEL (see README).
 
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, readdirSync } from 'node:fs';
@@ -17,56 +21,27 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
-import { createBridge, runAgent, makeLLM, perceiveMode } from './agent.mjs';
+import { runAgent } from './agent.mjs';
+import { createMcp } from './mcp.mjs';
+import { makeBrain, pickProvider } from './brain.mjs';
+import { createChatLink } from './chatlink.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';
-const BASE_URL = (process.env.ORBIT_BABY_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
-const MODEL = process.env.ORBIT_BABY_MODEL || 'qwen/qwen3.8-27b';
-// The agent ("do") can use its own provider. With ~/.config/orbit-baby/openrouter_key present it
-// uses Meta Muse Ember on OpenRouter (free, tools + vision, far higher limits than Groq's free tier).
-const OPENROUTER_KEY_FILE = join(homedir(), '.config/orbit-baby/openrouter_key');
-const readKey = (f) => { try { return readFileSync(f, 'utf8').trim().split(/\s+/)[0]; } catch { return ''; } };
-const useOpenRouter = () => !process.env.ORBIT_BABY_AGENT_BASE_URL && existsSync(OPENROUTER_KEY_FILE);
-const ownAgent = () => ({ baseUrl: (process.env.ORBIT_BABY_AGENT_BASE_URL || BASE_URL).replace(/\/$/, ''), model: process.env.ORBIT_BABY_AGENT_MODEL || MODEL,
-  key: (process.env.ORBIT_BABY_AGENT_API_KEY || '').trim() || apiKey() });
-// Ember's free tier ended (OpenRouter now answers 404 for the :free slug, and the paid one needs
-// credits): if OpenRouter refuses, the agent falls back to the Groq model instead of failing.
-const agentConfig = () => useOpenRouter()
-  ? { baseUrl: 'https://openrouter.ai/api/v1', model: process.env.ORBIT_BABY_AGENT_MODEL || 'meta/muse-ember-1.1:free', key: readKey(OPENROUTER_KEY_FILE),
-      fallback: { baseUrl: BASE_URL, model: MODEL, key: apiKey() } }
-  : ownAgent();
-// ORBIT_BABY_PERCEIVE=clip asks for video clips of each action; it stays text until clips can be
-// recorded and the agent model takes video (see perceiveMode in agent.mjs).
-const perception = () => {
-  const a = agentConfig();
-  const p = perceiveMode(process.env.ORBIT_BABY_PERCEIVE, { modelTakesVideo: /openrouter\.ai/.test(a.baseUrl) && /muse-ember/.test(a.model), canRecord: false });
-  if (p.why) console.error(`perceive: clip asked for, using text (${p.why})`);
-  return p;
-};
-// How long a "may I?" waits for an answer before it counts as no.
-const CONFIRM_MS = Number(process.env.ORBIT_BABY_CONFIRM_S || 60) * 1000;
+const FASTAGENT = process.env.ORBIT_BABY_FASTAGENT || join(homedir(), 'Projects/fastagent');
 const PROFILE = join(homedir(), '.local/share/orbit-baby/profile');
 
 // Window geometry (logical px). The pill window grows upward when an answer arrives.
 const WIN_W = 640, PILL_H = 64, MAX_H = 600, MARGIN_BOTTOM = 22;
 
-// ------------------------------------------------------------------ config
-export function keyFile() {
-  const candidates = [
-    process.env.ORBIT_BABY_KEY_FILE,
-    join(homedir(), '.config/orbit-baby/api_key'),
-    join(homedir(), 'Projects/homelab/groq_api_key.txt'), // same lookup fastagent uses
-  ].filter(Boolean);
-  return candidates.find((p) => existsSync(p));
-}
-
-function apiKey() {
-  const env = (process.env.ORBIT_BABY_API_KEY || process.env.GROQ_API_KEY || '').trim();
-  if (env) return env;
-  const f = keyFile();
-  return f ? readFileSync(f, 'utf8').trim().split(/\s+/)[0] : '';
+// ------------------------------------------------------------------ the one key
+// Read on each use, so adding a key needs no restart. Throws with words for the panel.
+const NO_KEY = 'No API key. Put one (Anthropic, Groq or OpenRouter) in ~/.config/orbit-baby/api_key, or connect Claude Code.';
+function brain(onWait) {
+  const p = pickProvider();
+  if (!p) throw new Error(NO_KEY);
+  return makeBrain({ ...p, onWait });
 }
 
 // ------------------------------------------------------------------ web search (DuckDuckGo HTML, as in Orbit)
@@ -110,37 +85,19 @@ export function parseDDG(html, max = 5) {
   return out;
 }
 
-// Provider order: SearXNG (self-hosted) → Brave → Tavily → DuckDuckGo HTML (zero-config default).
-export function searchProvider(env = process.env) {
-  if (env.ORBIT_BABY_SEARXNG_URL) return 'searxng';
-  if (env.ORBIT_BABY_BRAVE_KEY) return 'brave';
-  if (env.ORBIT_BABY_TAVILY_KEY) return 'tavily';
-  return 'duckduckgo';
-}
+// Keyless: your own SearXNG when there is one, else DuckDuckGo's HTML page.
+export const searchProvider = (env = process.env) => (env.ORBIT_BABY_SEARXNG_URL ? 'searxng' : 'duckduckgo');
 
 const domainOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const norm = (list, max = 5) => list.filter((r) => /^https?:/.test(r.url || '') && r.title)
   .slice(0, max).map((r) => ({ title: cleanHTML(r.title), url: r.url, domain: domainOf(r.url), snippet: cleanHTML(r.snippet || '') }));
 
 async function webSearch(q, signal) {
-  const p = searchProvider();
-  if (p === 'searxng') {
+  if (searchProvider() === 'searxng') {
     const u = new URL('/search', process.env.ORBIT_BABY_SEARXNG_URL);
     u.searchParams.set('q', q); u.searchParams.set('format', 'json');
     const r = await fetch(u, { signal }); if (!r.ok) throw new Error(`searxng HTTP ${r.status}`);
     return norm((await r.json()).results.map((x) => ({ title: x.title, url: x.url, snippet: x.content })));
-  }
-  if (p === 'brave') {
-    const u = new URL('https://api.search.brave.com/res/v1/web/search'); u.searchParams.set('q', q); u.searchParams.set('count', '5');
-    const r = await fetch(u, { signal, headers: { Accept: 'application/json', 'X-Subscription-Token': process.env.ORBIT_BABY_BRAVE_KEY } });
-    if (!r.ok) throw new Error(`brave HTTP ${r.status}`);
-    return norm(((await r.json()).web?.results || []).map((x) => ({ title: x.title, url: x.url, snippet: x.description })));
-  }
-  if (p === 'tavily') {
-    const r = await fetch('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: process.env.ORBIT_BABY_TAVILY_KEY, query: q, max_results: 5 }) });
-    if (!r.ok) throw new Error(`tavily HTTP ${r.status}`);
-    return norm(((await r.json()).results || []).map((x) => ({ title: x.title, url: x.url, snippet: x.content })));
   }
   const res = await fetch('https://html.duckduckgo.com/html/', {
     method: 'POST', signal,
@@ -153,7 +110,7 @@ async function webSearch(q, signal) {
   if (!res.ok) throw new Error(`duckduckgo HTTP ${res.status}`);
   const html = await res.text();
   if (res.status === 202 || /anomaly/i.test(html) && !/result__a/.test(html))
-    throw new Error('DuckDuckGo bot check — set ORBIT_BABY_SEARXNG_URL, ORBIT_BABY_BRAVE_KEY or ORBIT_BABY_TAVILY_KEY');
+    throw new Error('DuckDuckGo bot check (set ORBIT_BABY_SEARXNG_URL to use your own search)');
   return parseDDG(html);
 }
 
@@ -261,20 +218,14 @@ export function parseQueries(text) {
   } catch { return null; }
 }
 
-export async function planQueries(q, history, cap, key, signal) {
-  const user = [{ type: 'text', text: `Question: ${q}` }];
-  if (cap) user.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${cap.jpeg.toString('base64')}` } });
+export async function planQueries(q, history, cap, mind, signal) {
   const convo = history.filter((t) => typeof t.content === 'string').slice(-4)
     .map((t) => `${t.role}: ${t.content.slice(0, 500)}`).join('\n');
-  const sys = PLAN_SYSTEM + `\n\nToday is ${new Date().toDateString()}. Never put an older year in a query about someone's current or latest news.` + (cap ? `\n\nThe screenshot is of "${cap.title}" (app: ${cap.class}).` : '') + (convo ? `\n\nRecent conversation:\n${convo}` : '');
-  const payload = { model: MODEL, temperature: 0, max_tokens: 300, messages: [{ role: 'system', content: sys }, { role: 'user', content: cap ? user : user[0].text }] };
-  if (/groq\.com/.test(BASE_URL) && /qwen/i.test(MODEL)) payload.reasoning_format = 'hidden';
-  const r = await fetch(`${BASE_URL}/chat/completions`, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(payload),
-  });
-  if (!r.ok) throw new Error(`planner HTTP ${r.status}`);
-  return parseQueries((await r.json()).choices?.[0]?.message?.content);
+  const system = PLAN_SYSTEM + `\n\nToday is ${new Date().toDateString()}. Never put an older year in a query about someone's current or latest news.` + (cap ? `\n\nThe screenshot is of "${cap.title}" (app: ${cap.class}).` : '') + (convo ? `\n\nRecent conversation:\n${convo}` : '');
+  const { text } = await mind.complete({ system, signal, maxTokens: 300, temperature: 0, messages: [{ role: 'user', text: `Question: ${q}`, image: picture(cap) }] });
+  return parseQueries(text);
 }
+const picture = (cap) => (cap ? { mimeType: 'image/jpeg', data: cap.jpeg.toString('base64') } : null);
 
 // Merge several result lists round-robin (each query's best hit first), one entry per URL.
 export function mergeResults(lists, max = 8) {
@@ -411,29 +362,12 @@ export function route(text) {
 }
 
 // ------------------------------------------------------------------ ask (NDJSON stream)
-// Longest answer asked for. Groq's on-demand tier caps output tokens per minute (1000 for this model
-// now); a request above the cap is refused outright, so stay under it and shrink if told a lower one.
+// Longest answer asked for: Groq's on-demand tier refuses more than 1000 output tokens a minute outright.
 const MAX_ANSWER_TOKENS = Number(process.env.ORBIT_BABY_MAX_TOKENS || 950);
-export function tokenCap(txt) {
-  if (!/too large|reduce max_tokens|output tokens per minute/i.test(txt)) return 0;
-  const m = String(txt).match(/Limit:?\s*(\d+)/i);
-  return m ? Math.max(200, Math.floor(Number(m[1]) * 0.9)) : 0;
-}
-// A provider error, readable and without account ids.
 // "this", "here", "my screen", "he/she": the question is about what's on screen.
 export const aboutScreen = (q) => /\b(?:this|that|these|those|here|screen|window|page|tab|looking at|see|showing|he|she|him|her|they|them|it)\b/i.test(String(q));
 // "it", "them", "that one", "more": leans on the conversation, so planning is needed to name it.
 export const refersBack = (q) => /\b(?:it|its|that|this|those|these|they|them|he|she|him|her|more|again|same)\b/i.test(String(q));
-
-export function modelError(status, txt, retryAfter) {
-  let msg = String(txt);
-  try { msg = JSON.parse(txt).error?.message || msg; } catch {}
-  msg = msg.replace(/\b(?:org|organization|user|project)[_ ][\w-]{6,}\b/gi, '').replace(/ in organization `[^`]*`/i, '').replace(/\s+/g, ' ').trim();
-  if (status === 429) return /per day|TPD|RPD/i.test(msg)
-    ? `Groq's free tier is used up for today (${(msg.match(/Limit:?\s*(\d+)/i) || [])[1] || 'its'} requests a day on this key). It resets in about ${(msg.match(/try again in ((?:\d+h)?(?:\d+m)?[\d.]+s)/i) || [])[1]?.replace(/\.\d+s$/, 's') || 'a day'}.`
-    : `Groq's free tier allows only so much per minute and this question went over it. Try again in ${Number(retryAfter) > 0 ? `${Math.ceil(Number(retryAfter))} s` : 'a minute'}.`;
-  return `The model refused (HTTP ${status}): ${msg.slice(0, 200)}`;
-}
 
 const SYSTEM = `You are Orbit Baby, a tiny, fast desktop assistant living in a search pill.
 Answer directly and concisely (a few sentences or a short list unless asked for more).
@@ -458,11 +392,9 @@ async function ask(req, res) {
     return;
   }
 
-  const key = apiKey();
-  if (!key) {
-    send({ type: 'error', message: 'No API key. Set ORBIT_BABY_API_KEY or put one in ~/.config/orbit-baby/api_key' });
-    return res.end();
-  }
+  let mind;
+  try { mind = brain((sec) => { if (sec) send({ type: 'notice', message: `The model is busy; trying again in ${Math.ceil(sec)} s.` }); }); }
+  catch (e) { send({ type: 'error', message: e.message }); return res.end(); }
 
   let system = SYSTEM;
   const researching = wantsResearch(q) || /\b(?:news|headlines)\b/i.test(q);
@@ -478,7 +410,7 @@ async function ask(req, res) {
     if (newsy(q) && !refersBack(q)) queries = [q];
     else {
       send({ type: 'status', message: 'Planning the search…' });
-      try { queries = await planQueries(q, history, cap, key, ctrl.signal); }
+      try { queries = await planQueries(q, history, cap, mind, ctrl.signal); }
       catch (e) { if (ctrl.signal.aborted) return res.end(); }
     }
     // The planner may say no search helps; the web toggle and research questions still search the words as typed.
@@ -503,88 +435,28 @@ async function ask(req, res) {
     }
   }
 
-  const messages = [{ role: 'system', content: system }];
-  for (const t of history) {
-    if ((t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string')
-      messages.push({ role: t.role, content: t.content.slice(0, 6000) });
-  }
+  const messages = history.filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string' && t.content)
+    .map((t) => ({ role: t.role, text: t.content.slice(0, 6000) }));
   if (cap) {
-    messages[0].content += `\n\nThe attached image is a screenshot of the window the user was just looking at: "${cap.title}" (app: ${cap.class}). ` +
+    system += `\n\nThe attached image is a screenshot of the window the user was just looking at: "${cap.title}" (app: ${cap.class}). ` +
       `Use it whenever the question could be about what is on screen ("this", "here", "what am I looking at", errors, code, pages). ` +
       `Read text from it carefully; if something is unreadable, say so.`;
-    messages.push({ role: 'user', content: [
-      { type: 'text', text: q },
-      { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${cap.jpeg.toString('base64')}` } },
-    ] });
     send({ type: 'status', message: 'Looking at your screen…' });
-  } else {
-    messages.push({ role: 'user', content: q });
   }
-
-  const payload = { model: MODEL, messages, stream: true, temperature: 0.4, max_tokens: researching || body.web ? MAX_ANSWER_TOKENS : Math.min(900, MAX_ANSWER_TOKENS) };
-  if (/groq\.com/.test(BASE_URL) && /qwen/i.test(MODEL)) payload.reasoning_format = 'hidden';
+  messages.push({ role: 'user', text: q, image: picture(cap) });
 
   const t0 = Date.now();
   try {
-    // One retry on a network blip or a busy model (before anything has streamed), so a dropped
-    // connection doesn't end the answer with a bare "fetch failed".
-    let r;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        r = await fetch(`${BASE_URL}/chat/completions`, {
-          method: 'POST', signal: ctrl.signal,
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify(payload),
-        });
-        if (r.status === 429 && attempt < 3) {
-          // "Request too large … Limit 1000, Requested 1600": the account's per-minute output cap is
-          // below what we asked for. Ask for less instead of failing (once per limit seen).
-          const txt = await r.text(), cap = tokenCap(txt);
-          console.error(`ask: model HTTP 429 ${txt.slice(0, 300)}`);
-          if (cap && cap < payload.max_tokens) { payload.max_tokens = cap; continue; }
-          r = new Response(txt, { status: 429, headers: r.headers });
-          // Out of requests for the day: a retry only spends nothing and waits for nothing.
-          if (attempt === 0 && !/per day|RPD|TPD/i.test(txt)) throw new Error('HTTP 429');
-        } else if (attempt === 0 && r.status >= 500) { await r.body?.cancel(); throw new Error(`HTTP ${r.status}`); }
-        break;
-      } catch (e) {
-        if (ctrl.signal.aborted) throw e;
-        if (attempt >= 1) throw new Error(`Couldn't reach the model (${e.cause?.code || e.message}). Check the connection and try again.`);
-        await new Promise((ok) => setTimeout(ok, 800));
-      }
-    }
-    if (!r.ok) {
-      const txt = await r.text();
-      if (r.status !== 429) console.error(`ask: model HTTP ${r.status} ${txt.slice(0, 300)}`);
-      send({ type: 'error', message: modelError(r.status, txt, r.headers.get('retry-after')) });
-      return res.end();
-    }
-    // The free tier allows 100 requests a day: say so before they run out, not after.
-    const left = Number(r.headers.get('x-ratelimit-remaining-requests'));
-    if (r.headers.has('x-ratelimit-remaining-requests') && left < 15) {
-      const reset = r.headers.get('x-ratelimit-reset-requests') || '';
-      send({ type: 'notice', message: `${left} model request${left === 1 ? '' : 's'} left today (Groq free tier: ${r.headers.get('x-ratelimit-limit-requests') || '?'} a day${reset ? `, resets in ${reset.replace(/\.\d+s$/, 's')}` : ''}).` });
-    }
     const strip = thinkStripper();
-    const dec = new TextDecoder();
-    let sse = '', first = null;
-    for await (const chunk of r.body) {
-      sse += dec.decode(chunk, { stream: true });
-      let nl;
-      while ((nl = sse.indexOf('\n')) >= 0) {
-        const line = sse.slice(0, nl).trim(); sse = sse.slice(nl + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') continue;
-        let delta = '';
-        try { delta = JSON.parse(data).choices?.[0]?.delta?.content || ''; } catch { continue; }
-        const text = strip(delta);
-        if (text) { first ??= Date.now() - t0; send({ type: 'delta', text }); }
-      }
-    }
-    const tail = strip('', true);
-    if (tail) send({ type: 'delta', text: tail });
-    send({ type: 'done', model: MODEL, first_token_ms: first, total_ms: Date.now() - t0 });
+    let first = null;
+    const show = (text) => { if (text) { first ??= Date.now() - t0; send({ type: 'delta', text }); } };
+    const { headers } = await mind.complete({ system, messages, signal: ctrl.signal, temperature: 0.4,
+      maxTokens: researching || body.web ? MAX_ANSWER_TOKENS : Math.min(900, MAX_ANSWER_TOKENS), onText: (t) => show(strip(t)) });
+    show(strip('', true));
+    // Groq's free tier allows 100 requests a day: say so before they run out, not after.
+    const left = headers.get('x-ratelimit-remaining-requests');
+    if (left != null && Number(left) < 15) send({ type: 'notice', message: `${left} model requests left today on this key.` });
+    send({ type: 'done', model: mind.model, first_token_ms: first, total_ms: Date.now() - t0 });
   } catch (e) {
     if (!ctrl.signal.aborted) send({ type: 'error', message: e.message });
   }
@@ -626,11 +498,12 @@ const PARK = 'special:orbit-baby';   // hidden workspace where the panel waits w
 const LAYER_SHELL_LIB = ['/usr/lib/libgtk4-layer-shell.so', '/usr/lib64/libgtk4-layer-shell.so'].find((p) => existsSync(p));
 const CAPTURE_MAX_W = 1280;
 
-// "Do" tasks are handed to the fastagent harness (planner + validated, focus-guarded executor).
+// The browser fastagent works in: yours, started with the debug port.
 const CDP_BASE = process.env.ORBIT_BABY_CDP_BASE || 'http://127.0.0.1:9222';
 
 // mode: 'idle' = small dimmed pill that never takes focus; 'open' = expanded, focused, sees your window.
-export const state = { mode: 'idle', prev: null, capture: null, task: null, proc: null, answer: null };
+export const state = { mode: 'idle', prev: null, capture: null, task: null, proc: null,
+  claude: { up: false, chat: [], note: null } };
 const listeners = new Set();
 function broadcast() {
   const msg = `data: ${JSON.stringify(publicState())}\n\n`;
@@ -640,8 +513,8 @@ function publicState() {
   const c = state.capture;
   const t = state.task;
   return { mode: state.mode, capture: c ? { title: c.title, class: c.class, at: c.at, w: c.w, h: c.h } : null,
-           task: t ? { goal: t.goal, waiting: t.waiting || 0, status: t.status, steps: t.steps.map(({ result, target, ...x }) => x), error: t.error, summary: t.summary, total_s: t.total_s, log: t.log.slice(-40),
-                      confirm: t.confirm || null, target: t.target || null } : null };
+           task: t ? { goal: t.goal, waiting: t.waiting || 0, status: t.status, steps: t.steps.map(({ result, ...x }) => x), error: t.error, summary: t.summary, total_s: t.total_s, log: t.log.slice(-40)  } : null,
+           claude: state.claude };
 }
 
 export const luaStr = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\x00-\x1f]/g, ' ') + '"';
@@ -733,12 +606,12 @@ async function grabWindow(t) {
   return grim(['-g', `${x},${y} ${w}x${h}`], w);
 }
 
-async function captureTarget() {
+async function captureTarget(look = true) {
   const [clients, monitors] = await Promise.all([hyprJSON('clients'), hyprJSON('monitors')]);
   const t = pickTarget(clients, monitors);
   state.prev = t ? { class: t.class, title: t.title, id: t.stableId } : null;
   state.capture = null;
-  if (!t) return;
+  if (!t || !look) return;
   try {
     state.capture = { jpeg: await grabWindow(t), title: t.title, class: t.class, at: Date.now(), w: t.size[0], h: t.size[1] };
   } catch (e) { console.error('capture failed:', e.message); }
@@ -760,8 +633,8 @@ async function recapture() {
 async function open() {
   await ensureWindow();
   if (state.mode !== 'open') {
-    await captureTarget();          // look first, while your window is still the one in focus
-    state.mode = 'open';
+    await captureTarget(!state.claude.up);   // look first, while your window is still in focus (Claude mode sends no picture)
+    state.mode = 'open'; state.claude.note = null;
     broadcast();
     await unpark();
     await place(WIN_W, PILL_H);
@@ -792,23 +665,9 @@ async function toggle() {
   return state.mode === 'open' ? close() : open();
 }
 
-// ---- Do: run a goal through fastagent, pill shrinks to a status bar while it works ----
-const human = (d) => d.replace(/^browser_/, '').replace(/^atspi_/, '').replace(/^vk_/, '').replace(/_/g, ' ');
-
-export function parseFastagentLine(line, task) {
-  let m;
-  if ((m = line.match(/^\[fastagent[\w-]*\] \[(\d+)\] (\S+) ok \(([\d.]+)s\)/))) {
-    task.steps.push({ i: Number(m[1]) + 1, do: m[2], label: human(m[2]), s: Number(m[3]) });
-    task.status = 'running';
-  } else if (/^RUN PASS/.test(line)) task.status = 'done';
-  else if ((m = line.match(/^(?:STREAM RUN FAILED|RUN FAILED):\s*(.*)$/))) { task.status = 'failed'; task.error = m[1].slice(0, 300); }
-  else if ((m = line.match(/total_s=([\d.]+)/))) task.total_s = Number(m[1]);
-  else if ((m = line.match(/^(\w*Error|AssertionError): (.*)$/))) { task.error ??= `${m[1]}: ${m[2]}`.slice(0, 300); }
-  else if (/\] FAILED/.test(line)) task.status = 'failing';
-}
-
-const bridge = createBridge({ ORBIT_BABY_CDP_BASE: CDP_BASE });
-process.on('exit', () => bridge.close());
+// ---- Do: run a goal with fastagent's hands; the pill shrinks to a status bar while it works ----
+const hands = createMcp({ command: 'node', args: [join(FASTAGENT, 'mcp-server.mjs')], env: { CDP_BASE } });
+process.on('exit', () => hands.close());
 
 // The chat a "do" request came from, so the agent can resolve "open all of them": recent
 // questions and answers, plus the sources' real URLs (answers only carry [n] markers).
@@ -833,6 +692,9 @@ export function convoFor(recent, link = (u) => u) {
   }).join('\n\n').slice(0, 6000);
 }
 
+const SLOW_STEP_MS = 5000;
+const mean = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
+
 async function runTask(goal, convo = '') {
   if (state.proc) throw new Error('a task is already running');
   const t0 = Date.now();
@@ -845,45 +707,61 @@ async function runTask(goal, convo = '') {
   await refocusPrev();
 
   const t = state.task;
+  let slow = null;
   const onStep = (st) => {
     const prev = t.steps.findIndex((x) => x.i === st.i);
     if (prev >= 0) t.steps[prev] = st; else t.steps.push(st);
     t.status = 'running';
-    t.target = st.running ? st.target || null : null;     // the skins highlight it while the step runs
+    clearTimeout(slow); t.slow = false;
+    // fastagent waits inside the call while it asks you something, and MCP gives no sign of it: point at its bar.
+    if (st.running) slow = setTimeout(() => { t.slow = true; broadcast(); }, SLOW_STEP_MS);
     if (!st.running) t.log.push(`${st.ok ? '✓' : '✗'} ${st.label}  [${st.tool}${st.ms != null ? ` ${st.ms}ms` : ''}]${st.result ? `\n    ${st.result.replace(/\n/g, '\n    ')}` : ''}`);
     broadcast();
   };
   let out;
   try {
-    out = await runAgent({ goal, bridge, llm: makeLLM({ ...agentConfig(), onWait: (sec) => { t.waiting = sec ? Math.round(sec) : 0; broadcast(); } }), capture: state.capture, signal: ctrl.signal, onStep, convo,
-      confirm: (ask) => askUser(t, ctrl.signal, ask), perceive: perception() });
+    const mind = brain((sec) => { t.waiting = sec ? Math.round(sec) : 0; broadcast(); });
+    out = await runAgent({ goal, hands, brain: mind, capture: state.capture, signal: ctrl.signal, onStep, convo });
+    const { timing = [], usage = {} } = out;
+    if (timing.length) console.log(`task ${out.status}: ${timing.length} steps, model ${mean(timing.map((x) => x.think))} ms/step, hands ${mean(timing.map((x) => x.act))} ms/step, tokens in ${usage.input} (cached ${usage.cached}) out ${usage.output}, ${mind.model}`);
   } catch (e) {
     out = ctrl.signal.aborted ? { status: 'stopped', error: 'Stopped.' } : { status: 'failed', error: e.message };
   }
+  clearTimeout(slow);
   state.proc = null;
-  Object.assign(t, out);
+  Object.assign(t, out, { slow: false });
   t.total_s = Math.round((Date.now() - t0) / 100) / 10;
   broadcast();
   if (t.status === 'done') setTimeout(() => { if (state.mode === 'working' && !state.proc) finishTask(); }, 5000);
   return publicState();
 }
 
-// The capsule pauses on "Allow: Clicking “Send”?" until the user answers (/api/allow), stops the
-// task, or CONFIRM_MS passes (which counts as no).
-export function askUser(t, signal, { label, reason, target }, ms = CONFIRM_MS, notify = broadcast) {
-  return new Promise((resolve) => {
-    const done = (yes) => {
-      clearTimeout(timer); signal.removeEventListener('abort', onAbort);
-      if (state.answer === done) state.answer = null;
-      t.confirm = null; t.status = 'running'; notify();
-      resolve(Boolean(yes));
-    };
-    const onAbort = () => done(false);
-    const timer = setTimeout(() => done(false), ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-    state.answer = done;
-    t.confirm = { label, reason }; t.target = target || t.target; t.status = 'confirm'; notify();
+// ---- Claude mode: the panel talks to your Claude Code session (chatlink.mjs) ----
+// The chat is kept here, not in the page: replies arrive whenever Claude sends them, panel open or not.
+let link = null;
+export function chatAdd(claude, who, text, open, at = Date.now()) {
+  // A status is a passing "what's happening": the next line replaces it.
+  if (claude.chat.at(-1)?.who === 'status') claude.chat.pop();
+  claude.chat = [...claude.chat, { who, text: String(text).slice(0, 20_000), at }].slice(-60);
+  claude.note = open || who === 'you' ? null : { who, text: String(text).slice(0, 300) };   // the orb shows it while the panel is closed
+}
+function startLink() {
+  link = createChatLink({
+    onMessage: (m) => { chatAdd(state.claude, m.type === 'reply' ? 'claude' : 'status', m.text, state.mode === 'open'); broadcast(); },
+    onChange: (up) => {
+      state.claude.up = up;
+      if (!up && state.claude.chat.at(-1)?.who === 'status') state.claude.chat.pop();   // nothing is happening any more
+      if (!up) state.claude.note = null;                                                 // the chat it points at is hidden now
+      broadcast();
+    },
   });
+}
+function sayToClaude(text) {
+  text = String(text || '').trim().slice(0, 20_000);
+  if (!text) return { error: 'empty message' };
+  if (!link?.say(text)) return { error: "Claude Code isn't connected any more; nothing was sent." };
+  chatAdd(state.claude, 'you', text, true); broadcast();
+  return { ok: true };
 }
 
 async function stopTask() {
@@ -957,7 +835,7 @@ export function createApp() {
     try {
       if (req.method === 'GET' && STATIC[url.pathname]) {
         const [file, type] = STATIC[url.pathname];
-        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });   // no page may embed the panel
         return res.end(readFileSync(join(HERE, 'web', file)));
       }
       const go = url.pathname.match(/^\/go\/(\d+)$/);
@@ -966,7 +844,10 @@ export function createApp() {
         if (!to) return json(res, 404, { error: 'unknown link' });
         res.writeHead(302, { Location: to, 'Cache-Control': 'no-store' }); return res.end();
       }
-      if (url.pathname === '/api/health') { const a = agentConfig(); return json(res, 200, { ok: true, model: MODEL, base: BASE_URL, key: Boolean(apiKey()), agent: { model: a.model, base: a.baseUrl, key: Boolean(a.key) } }); }
+      if (url.pathname === '/api/health') {
+        let p = null, why = null; try { p = pickProvider(); } catch (e) { why = e.message; }
+        return json(res, 200, { ok: true, edition: state.claude.up ? 'claude' : p ? 'standalone' : 'none', provider: p?.name || null, model: p?.model || null, key: Boolean(p), error: why || undefined });
+      }
       if (url.pathname === '/api/ask' && req.method === 'POST') return await ask(req, res);
       if (url.pathname === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -992,12 +873,13 @@ export function createApp() {
         return json(res, 200, { started: true });
       }
       if (url.pathname === '/api/stop' && req.method === 'POST') return json(res, 200, await stopTask());
-      if (url.pathname === '/api/allow' && req.method === 'POST') {
-        const { allow } = JSON.parse(await readBody(req) || '{}');
-        if (!state.answer) return json(res, 409, { error: 'nothing is waiting for an answer' });
-        state.answer(allow === true);
-        return json(res, 200, publicState());
+      if (url.pathname === '/api/say' && req.method === 'POST') {
+        // This becomes Ken's own words in Claude Code, so only the panel's page may send it.
+        if (!origin) return json(res, 403, { error: 'only the panel can speak' });
+        const r = sayToClaude(JSON.parse(await readBody(req) || '{}').text);
+        return json(res, r.error ? 409 : 200, r);
       }
+      if (url.pathname === '/api/clear' && req.method === 'POST') { state.claude.chat = []; state.claude.note = null; broadcast(); return json(res, 200, { ok: true }); }
       if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') {
         const { reason } = JSON.parse(await readBody(req) || '{}');
         return json(res, 200, await close(reason));
@@ -1020,5 +902,5 @@ export function createApp() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  createApp().listen(PORT, HOST, () => console.log(`orbit-baby on http://${HOST}:${PORT}  model=${MODEL}`));
+  createApp().listen(PORT, HOST, () => { startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
 }
