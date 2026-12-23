@@ -25,6 +25,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gtk, Gdk, GLib, Gtk4LayerShell as LS  # noqa: E402
 import cairo  # noqa: E402
+# The preload has done its job in this process; programs we start (hyprctl, grim) mustn't inherit it: on small
+# station hyprctl comes from Nix and can't load Mint's GTK that layer-shell pulls in.
+os.environ.pop("LD_PRELOAD", None)
 
 PORT = int(os.environ.get("ORBIT_BABY_PORT", "7474"))
 BASE = f"http://127.0.0.1:{PORT}"
