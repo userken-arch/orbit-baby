@@ -48,13 +48,19 @@ window, window.background { background: transparent; }
 .now  { color: #eeeaff; font-family: "Adwaita Sans", sans-serif; font-size: 13.5px; }
 .goal { color: #9a9cc0; font-family: "Adwaita Sans", sans-serif; font-size: 12px; }
 .capsule.bad .now { color: #ff8f6b; }
+.act { background: rgba(255, 255, 255, 0.08); color: #eeeaff; border-radius: 14px; padding: 2px 12px; min-height: 26px;
+       font-family: "Adwaita Sans", sans-serif; font-size: 12.5px; border: none; box-shadow: none; }
+.act:hover { background: rgba(255, 255, 255, 0.16); }
+.act.yes { background: rgba(124, 108, 255, 0.55); }
+.act.yes:hover { background: rgba(124, 108, 255, 0.75); }
 """
 
 
-def post(path):
+def post(path, body=None):
     def go():
         try:
-            req = urllib.request.Request(BASE + path, method="POST", data=b"")
+            req = urllib.request.Request(BASE + path, method="POST", data=json.dumps(body).encode() if body else b"",
+                                         headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=10).read()
         except Exception as e:  # server down: nothing to do from here
             print("orb: post failed", path, e, flush=True)
@@ -178,8 +184,10 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.goal = Gtk.Label(xalign=0, ellipsize=3); self.goal.add_css_class("goal")
         self.text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
         self.text.append(self.now); self.text.append(self.goal); self.text.set_hexpand(True)
+        # Claude mode's buttons (Stop / Allow, Don't / Next): this is the one bar while Orbit is the face.
+        self.acts = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         self.box = Gtk.Box(spacing=12)
-        self.box.append(self.area); self.box.append(self.text)
+        self.box.append(self.area); self.box.append(self.text); self.box.append(self.acts)
         self.set_child(self.box)
 
         click = Gtk.GestureClick()
@@ -253,6 +261,7 @@ class OrbWindow(Gtk.ApplicationWindow):
             self.set_visible(False)
 
     def show_idle(self):
+        self.set_acts([])
         self.box.remove_css_class("capsule"); self.box.remove_css_class("bad")
         self.text.set_visible(False)
         self.area.set_size_request(self.IDLE, self.IDLE)
@@ -261,19 +270,37 @@ class OrbWindow(Gtk.ApplicationWindow):
         self.orb.mood("idle")
 
     def show_capsule(self):
+        self.set_acts([])
         self.box.add_css_class("capsule")
         self.text.set_visible(True)
         self.area.set_size_request(self.WORK_ORB, 56)
         self.box.set_size_request(420, 56)
         self.set_default_size(1, 1)        # shrink to the capsule, not the idle surface
 
+    def set_acts(self, buttons):
+        """buttons: [(label, css, path, body)] posted to the server when pressed."""
+        while (c := self.acts.get_first_child()) is not None:
+            self.acts.remove(c)
+        for label, css, path, body in buttons:
+            b = Gtk.Button(label=label); b.add_css_class("act")
+            if css: b.add_css_class(css)
+            b.connect("clicked", lambda _b, p=path, d=body: post(p, d))
+            self.acts.append(b)
+        self.acts.set_visible(bool(buttons))
+
     def show_note(self, note):
-        """Claude mode with the panel closed: what Claude said or is doing. A click opens the chat."""
+        """Claude mode with the panel closed: what Claude said or is doing, and the buttons for it."""
         self.show_capsule()
         self.box.remove_css_class("bad")
-        reply = note.get("who") == "claude"
+        who = note.get("who")
+        reply = who == "claude"
         self.now.set_text(" ".join(note.get("text", "").translate(PLAIN).split()))
-        self.goal.set_text("Claude answered. Click to read." if reply else " ".join(str(note.get("said") or "Claude Code is working").translate(PLAIN).split()))
+        sub = {"ask": "Claude Code is asking", "wait": "Press Next when you're ready"}.get(who)
+        self.goal.set_text("Claude answered. Click to read." if reply else sub or " ".join(str(note.get("said") or "Claude Code is working").translate(PLAIN).split()))
+        nid = note.get("id")
+        self.set_acts([("Allow", "yes", "/api/claude/answer", {"id": nid, "allow": True}), ("Don't", None, "/api/claude/answer", {"id": nid, "allow": False})] if who == "ask"
+                      else [("Next", "yes", "/api/claude/next", {"id": nid}), ("Stop", None, "/api/claude/stop", None)] if who == "wait"
+                      else [] if reply else [("Stop", None, "/api/claude/stop", None)])
         self.set_tooltip_text("Open the chat (Super+O)")
         self.orb.mood("done" if reply else "working")
         self.orb.pulse(0.3)

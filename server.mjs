@@ -503,7 +503,7 @@ const CDP_BASE = process.env.ORBIT_BABY_CDP_BASE || 'http://127.0.0.1:9222';
 
 // mode: 'idle' = small dimmed pill that never takes focus; 'open' = expanded, focused, sees your window.
 export const state = { mode: 'idle', prev: null, capture: null, task: null, proc: null,
-  claude: { up: false, chat: [], note: null } };
+  claude: { up: false, chat: [], note: null, ask: null, wait: null } };
 const listeners = new Set();
 function broadcast() {
   const msg = `data: ${JSON.stringify(publicState())}\n\n`;
@@ -766,11 +766,22 @@ function expireStatus() {
 export function startLink(path) {
   return link = createChatLink({
     ...(path ? { path } : {}),
-    onMessage: (m) => { chatAdd(state.claude, { reply: 'claude', progress: 'progress' }[m.type] || 'status', m.text, state.mode === 'open'); expireStatus(); broadcast(); },
+    onMessage: (m) => {
+      const c = state.claude, open = state.mode === 'open';
+      if (m.type === 'ask' || m.type === 'wait') {
+        c[m.type] = { id: m.id, text: String(m.text).slice(0, 400) };
+        c.note = open ? null : { who: m.type, text: c[m.type].text, id: m.id };
+      } else if (m.type === 'ask_closed' || m.type === 'wait_closed') {
+        const k = m.type === 'ask_closed' ? 'ask' : 'wait';
+        if (c[k]?.id === m.id) c[k] = null;
+        if (c.note?.id === m.id) { c.note = { who: 'status', text: 'Going on' }; expireStatus(); }
+      } else { chatAdd(c, { reply: 'claude', progress: 'progress' }[m.type] || 'status', m.text, open); expireStatus(); }
+      broadcast();
+    },
     onChange: (up) => {
       state.claude.up = up;
       if (!up && state.claude.chat.at(-1)?.who === 'status') state.claude.chat.pop();   // nothing is happening any more
-      if (!up) state.claude.note = null;                                                 // the chat it points at is hidden now
+      if (!up) { state.claude.note = null; state.claude.ask = state.claude.wait = null; }  // nothing to answer any more
       broadcast();
     },
   });
@@ -902,6 +913,18 @@ export function createApp() {
         const r = sayToClaude(text);
         if (r.ok && state.mode !== 'open') { state.claude.note = { who: 'status', text: 'Sent to Claude Code' }; expireStatus(); broadcast(); }
         return json(res, r.error ? 409 : 200, r);
+      }
+      // The person's buttons in Claude mode (the orb and the panel): Stop, Allow / Don't, Next.
+      if (url.pathname.startsWith('/api/claude/') && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}'), c = state.claude, what = url.pathname.slice(12);
+        let msg = null;
+        if (what === 'stop') msg = { type: 'stop' };
+        else if (what === 'answer' && c.ask && b.id === c.ask.id && typeof b.allow === 'boolean') { msg = { type: 'answer', id: b.id, allow: b.allow }; c.ask = null; }
+        else if (what === 'next' && c.wait && b.id === c.wait.id) { msg = { type: 'next', id: b.id }; c.wait = null; }
+        if (!msg) return json(res, 409, { error: 'nothing to answer' });
+        if (!link?.send(msg)) return json(res, 409, { error: "Claude Code isn't connected." });
+        if (c.note?.who === 'ask' || c.note?.who === 'wait') c.note = { who: 'status', text: msg.type === 'answer' ? (msg.allow ? 'Allowed' : 'Not allowed') : msg.type === 'next' ? 'Going on' : 'Stopping' };
+        broadcast(); return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/clear' && req.method === 'POST') { state.claude.chat = []; state.claude.note = null; broadcast(); return json(res, 200, { ok: true }); }
       if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') {

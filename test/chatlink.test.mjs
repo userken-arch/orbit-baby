@@ -26,10 +26,14 @@ test('connects when the socket appears, talks both ways, notices it going, and c
     srv.raw('not json\n{"type":"reply"}\n{"type":"other","text":"x"}\n');
     const b = Buffer.from('{"type":"reply","text":"✓"}\n');           // split inside the 3-byte ✓
     srv.raw(b.subarray(0, 25)); await new Promise((r) => setTimeout(r, 30)); srv.raw(b.subarray(25));
-    srv.send({ type: 'ask', id: '1', text: 'run ls?' });
-    await until(() => got.length === 4);
+    srv.send({ type: 'ask', id: '1', text: 'run ls?' }); srv.send({ type: 'wait', id: 'w1', text: 'read this' }); srv.send({ type: 'ask_closed', id: '1' });
+    await until(() => got.length === 6);
     assert.deepEqual(got.slice(0, 3), [{ type: 'status', text: 'reading' }, { type: 'reply', text: 'hi' }, { type: 'reply', text: '✓' }]);
-    assert.equal(got[3].type, 'status'); assert.match(got[3].text, /run ls\?.*answer it in Claude Code/);
+    assert.deepEqual(got.slice(3), [{ type: 'ask', id: '1', text: 'run ls?' }, { type: 'wait', id: 'w1', text: 'read this' }, { type: 'ask_closed', id: '1' }]);
+    // the person's buttons go back on the same line
+    link.send({ type: 'answer', id: '1', allow: true }); link.send({ type: 'next', id: 'w1' }); link.send({ type: 'stop' });
+    await until(() => srv.heard.length >= 4);
+    assert.deepEqual(srv.heard.slice(-3), [{ type: 'answer', id: '1', allow: true }, { type: 'next', id: 'w1' }, { type: 'stop' }]);
 
     await srv.close(); await until(() => !link.up);
     srv = fakeChat(path); await srv.ready; await until(() => link.up);

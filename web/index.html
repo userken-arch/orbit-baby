@@ -74,6 +74,11 @@
   .a .err { color: var(--ember); }
   .a .wait { color: var(--haze); }
   .a .said { color: var(--haze); font-size: 12.5px; margin: 2px 0; }
+  /* Claude mode: the person's buttons (Stop / Allow, Don't / Next) under the chat */
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 4px; }
+  .acts p { flex: 1 1 100%; margin: 0; color: var(--pearl); font-size: 13.5px; }
+  .acts button { height: 30px; padding: 0 14px; border-radius: 15px; background: var(--veil); color: var(--pearl); font-size: 13px; }
+  .acts button.yes { background: var(--iris); color: #0c0d1c; }
   .sources { margin-top: 8px; font-size: 12.5px; color: var(--haze); display: flex; flex-wrap: wrap; gap: 4px 14px; }
   .sources:empty { display: none; }
   .sources a { color: var(--haze); text-decoration: none; }
@@ -305,7 +310,7 @@ function showTaskLog(t) {
 // keeps that chat (replies can arrive with the panel closed) and this draws it. Orbit's own
 // conversation stays in its own sheet and comes back when the link goes.
 const claudeSheet = $('claudeSheet');
-let claude = false, claudeChat = [];
+let claude = false, claudeChat = [], claudeKey = '';
 const shownSheet = () => (claude ? claudeSheet : sheet);
 function applyClaude(c) {
   const up = !!c?.up;
@@ -317,8 +322,9 @@ function applyClaude(c) {
     chatTools(); lastH = 0; fit();
   }
   const chat = c?.chat || [];
-  if (JSON.stringify(chat) === JSON.stringify(claudeChat)) return;
-  claudeChat = chat; claudeSheet.replaceChildren();
+  const key = JSON.stringify([chat, c?.ask, c?.wait]);
+  if (key === claudeKey) return;
+  claudeKey = key; claudeChat = chat; claudeSheet.replaceChildren();
   let turn = null;
   for (const m of chat) {
     if (m.who === 'you' || !turn) {
@@ -332,8 +338,17 @@ function applyClaude(c) {
     else { el.className = 'a'; el.innerHTML = `<p class="wait">${esc(m.text)}</p>`; }
     turn.append(el);
   }
-  claudeSheet.scrollTop = claudeSheet.scrollHeight;
+  // The buttons: a question (Allow / Don't), a pause for you (Next), or Stop while Claude is working.
   const last = chat.at(-1)?.who;
+  const acts = document.createElement('div'); acts.className = 'acts';
+  const btn = (label, path, body, yes) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (yes) b.className = 'yes';
+    b.onclick = async () => { const r = await post(path, body).catch(() => null); if (!r?.ok) toast("That didn't reach Claude Code.", true); }; acts.append(b); };
+  const line = (t) => { const p = document.createElement('p'); p.textContent = t; acts.append(p); };
+  if (c?.ask) { line(c.ask.text); btn('Allow', '/api/claude/answer', { id: c.ask.id, allow: true }, true); btn("Don't", '/api/claude/answer', { id: c.ask.id, allow: false }); }
+  else if (c?.wait) { line(c.wait.text); btn('Next', '/api/claude/next', { id: c.wait.id }, true); btn('Stop', '/api/claude/stop'); }
+  else if (last === 'status' || last === 'progress') btn('Stop', '/api/claude/stop');
+  if (acts.childElementCount) claudeSheet.append(acts);
+  claudeSheet.scrollTop = claudeSheet.scrollHeight;
   if (mode === 'open') Orb.set(last === 'claude' || !last ? 'listening' : 'thinking');
   chatTools(); fit();
 }

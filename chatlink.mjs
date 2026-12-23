@@ -30,9 +30,11 @@ export function createChatLink({ path = chatSocket(), onMessage, onChange = () =
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m?.type === 'ask_closed' || m?.type === 'wait_closed') { if (typeof m.id === 'string') onMessage({ type: m.type, id: m.id }); continue; }
         if (typeof m?.text !== 'string') continue;
         if (m.type === 'reply' || m.type === 'status' || m.type === 'progress') onMessage({ type: m.type, text: m.text });
-        else if (m.type === 'ask') onMessage({ type: 'status', text: `Claude Code is asking: ${m.text} (answer it in Claude Code)` });
+        // ask: Allow / Don't (fastagent's risky step, or a Claude Code permission prompt); wait: a Next button
+        else if ((m.type === 'ask' || m.type === 'wait') && typeof m.id === 'string') onMessage({ type: m.type, id: m.id, text: m.text });
       }
       if (buf.length > MAX_LINE) s.destroy();
     });
@@ -49,6 +51,12 @@ export function createChatLink({ path = chatSocket(), onMessage, onChange = () =
     say(text) {
       if (!up) return false;
       sock.write(JSON.stringify({ type: 'say', text }) + '\n');
+      return true;
+    },
+    // The person's buttons: {type:'stop'}, {type:'answer', id, allow}, {type:'next', id}.
+    send(m) {
+      if (!up) return false;
+      sock.write(JSON.stringify(m) + '\n');
       return true;
     },
     close() { closed = true; clearTimeout(timer); sock?.destroy(); },
