@@ -495,7 +495,11 @@ async function lua(code) {
 // e.g. "chrome-127.0.0.1__-Default"; --class is ignored on Wayland. Match that exactly.
 const CLASS_RE = /^chrome-127\.0\.0\.1__-Default$/;
 const PARK = 'special:orbit-baby';   // hidden workspace where the panel waits while closed
-const LAYER_SHELL_LIB = ['/usr/lib/libgtk4-layer-shell.so', '/usr/lib64/libgtk4-layer-shell.so'].find((p) => existsSync(p));
+// Arch has gtk4-layer-shell in /usr/lib; where the distro has none (Mint) it is built into ~/.local, typelib beside it.
+const LAYER_SHELL_LIB = ['/usr/lib/libgtk4-layer-shell.so', '/usr/lib64/libgtk4-layer-shell.so', '/usr/lib/x86_64-linux-gnu/libgtk4-layer-shell.so',
+  join(homedir(), '.local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so'), join(homedir(), '.local/lib/libgtk4-layer-shell.so')].find((p) => existsSync(p));
+const LAYER_SHELL_GI = LAYER_SHELL_LIB && existsSync(join(dirname(LAYER_SHELL_LIB), 'girepository-1.0'))
+  ? [join(dirname(LAYER_SHELL_LIB), 'girepository-1.0'), process.env.GI_TYPELIB_PATH].filter(Boolean).join(':') : null;
 const CAPTURE_MAX_W = 1280;
 
 // The browser fastagent works in: yours, started with the debug port.
@@ -555,7 +559,7 @@ let orbProc = null;
 function ensureOrb() {
   if (orbProc && orbProc.exitCode === null && orbProc.signalCode === null) return;   // killed by a signal: exitCode stays null
   orbProc = spawn('python3', ['-I', join(HERE, 'orb.py')], {
-    env: { ...process.env, ORBIT_BABY_PORT: String(PORT), ...(LAYER_SHELL_LIB ? { LD_PRELOAD: LAYER_SHELL_LIB } : {}) },
+    env: { ...process.env, ORBIT_BABY_PORT: String(PORT), ...(LAYER_SHELL_LIB ? { LD_PRELOAD: LAYER_SHELL_LIB } : {}), ...(LAYER_SHELL_GI ? { GI_TYPELIB_PATH: LAYER_SHELL_GI } : {}) },
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   orbProc.on('exit', (code) => { console.error(`orb.py exited (${code})`); });
