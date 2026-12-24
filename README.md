@@ -71,7 +71,7 @@ hl.bind(mainMod .. " + O", hl.dsp.exec_cmd("~/Projects/orbit-baby/bin/orbit-baby
 | `ORBIT_BABY_API_KEY` | else `ORBIT_BABY_KEY_FILE`, `~/.config/orbit-baby/api_key`, `~/Projects/homelab/groq_api_key.txt` |
 | `ORBIT_BABY_MODEL` | by key: `claude-opus-5-6` (`sk-ant-`), `qwen/qwen3.8-27b` (`gsk_`), `meta/muse-ember-1.1` (`sk-or-`) |
 | `ORBIT_BABY_BASE_URL` | from the key's prefix; set it for any other OpenAI-compatible server |
-| `ORBIT_BABY_FASTAGENT` | `~/Projects/fastagent` |
+| `ORBIT_BABY_FASTAGENT` | fastagent's program `fa`, or its checkout. Unset: `fa` on `PATH`, then a checkout next to this folder |
 | `ORBIT_BABY_CDP_BASE` | `http://127.0.0.1:9222` (your Chromium, started with the debug port) |
 | `ORBIT_BABY_SEARXNG_URL` | unset: search is keyless (Google News, DuckDuckGo, Wikipedia) |
 | `ORBIT_BABY_PORT`, `ORBIT_BABY_DODGE=0`, `ORBIT_BABY_REDUCE_MOTION=1`, `ORBIT_BABY_NEWS_EDITION=KE:en` | `7474`, on, off, `US:en` |
@@ -88,7 +88,7 @@ bin/orbit-baby ──curl──▶ server.mjs (127.0.0.1:7474)
                                 ├─ /api/ask   answer, or start a task (NDJSON: status, sources, delta, done, error)
                                 ├─ /api/say   Claude mode: your words → chatlink.mjs → fastagent-chat.sock → Claude Code
                                 └─ agent.mjs  the loop ─┬─ brain.mjs  the model (one key)
-                                                        └─ mcp.mjs    stdio JSON-RPC → fastagent/mcp-server.mjs
+                                                        └─ mcp.mjs    stdio JSON-RPC → `fa mcp` (found by fastagent.mjs)
 ```
 
 Chromium ignores `--class` on Wayland and names the window `chrome-127.0.0.1__-Default` from the app

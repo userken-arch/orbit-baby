@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 const CALL_MS = 11 * 60_000;
 const START_MS = 15_000;
 
+// command: a program, or a function that finds it at each start (→ { command, args }; it may throw).
 export function createMcp({ command, args = [], env = {}, name = 'orbit-baby', callMs = CALL_MS, startMs = START_MS }) {
   let proc = null, ready = null, seq = 0;
   const pending = new Map();                    // id → { resolve, reject }
@@ -34,7 +35,8 @@ export function createMcp({ command, args = [], env = {}, name = 'orbit-baby', c
   }
 
   async function start() {
-    const p = proc = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const run = typeof command === 'function' ? command() : { command, args };
+    const p = proc = spawn(run.command, run.args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
     let buf = '';
     p.stdout.setEncoding('utf8').on('data', (d) => {
       buf += d; let nl;
@@ -47,7 +49,7 @@ export function createMcp({ command, args = [], env = {}, name = 'orbit-baby', c
     });
     p.stdin.on('error', () => {});              // the server went away mid-write: 'exit' reports it
     const gone = (why) => { if (proc === p) { proc = null; ready = null; failAll(why); } };
-    p.on('error', (e) => gone(`couldn't start ${command}: ${e.message}`));
+    p.on('error', (e) => gone(`couldn't start ${run.command}: ${e.message}`));
     p.on('exit', (code) => gone(`the tool server exited (${code})`));
     const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version: '1' } }, { ms: startMs });
     write({ jsonrpc: '2.0', method: 'notifications/initialized' });

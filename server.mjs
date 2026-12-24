@@ -23,13 +23,13 @@ import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
 import { runAgent } from './agent.mjs';
 import { createMcp } from './mcp.mjs';
+import { fastagentServer } from './fastagent.mjs';
 import { makeBrain, pickProvider } from './brain.mjs';
 import { createChatLink } from './chatlink.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';
-const FASTAGENT = process.env.ORBIT_BABY_FASTAGENT || join(homedir(), 'Projects/fastagent');
 const PROFILE = join(homedir(), '.local/share/orbit-baby/profile');
 
 // Window geometry (logical px). The pill window grows upward when an answer arrives.
@@ -670,7 +670,7 @@ async function toggle() {
 }
 
 // ---- Do: run a goal with fastagent's hands; the pill shrinks to a status bar while it works ----
-const hands = createMcp({ command: 'node', args: [join(FASTAGENT, 'mcp-server.mjs')], env: { CDP_BASE } });
+const hands = createMcp(fastagentServer(CDP_BASE));
 process.on('exit', () => hands.close());
 
 // The chat a "do" request came from, so the agent can resolve "open all of them": recent
