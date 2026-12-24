@@ -1,0 +1,100 @@
+// The Claude harness against a scripted Agent SDK: no account, no quota.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { asksItself, cleanEnv, createClaude, doing, question } from '../harness/claude.mjs';
+
+const tick = () => new Promise((r) => setTimeout(r, 5));
+const init = { type: 'system', subtype: 'init', session_id: 's1', permissionMode: 'default', mcp_servers: [] };
+const done = (result, more) => ({ type: 'result', subtype: 'success', is_error: false, result, ...more });
+const says = (...content) => ({ type: 'assistant', parent_tool_use_id: null, message: { content } });
+const text = (t) => ({ type: 'text', text: t }), use = (name, input) => ({ type: 'tool_use', name, input });
+
+async function start(opts = {}, sdkOpts = {}) {
+  const out = [], heard = [], ups = []; let give, die, options, interrupts = 0, shut = false; const queue = [];
+  const load = async () => ({ query({ prompt, options: o }) {
+    options = o; (async () => { for await (const m of prompt) heard.push(m.message.content); })();
+    const it = (async function* () { for (;;) { while (queue.length) { const m = queue.shift(); if (m instanceof Error) throw m; yield m; } await new Promise((r) => { give = r; }); } })();
+    return Object.assign(it, { initializationResult: async () => { if (sdkOpts.fails) throw new Error(sdkOpts.fails); return {}; }, interrupt: async () => { interrupts++; }, close: () => { shut = true; } });
+  } });
+  const h = createClaude({ cwd: tmpdir(), claude: '/bin/claude', load, onMessage: (m) => out.push(m), onChange: (u) => ups.push(u), ...opts });
+  await tick();
+  return { h, out, heard, ups, get options() { return options; }, get interrupts() { return interrupts; }, get shut() { return shut; }, push: async (...m) => { queue.push(...m); give?.(); await tick(); } };
+}
+const asked = (s, tool = 'Bash', input = { command: 'rm -rf x' }, o = {}) => { const r = s.options.canUseTool(tool, input, { signal: new AbortController().signal, ...o }); return { r, ask: s.out.findLast((m) => m.type === 'ask') }; };
+
+test('a turn: words in, what it does, its words, and one reply', async () => {
+  const s = await start(); assert.equal(s.h.up, true); assert.equal(s.h.say('fix it'), true);
+  await s.push(init, says(text('Looking.')), says(use('Bash', { command: 'ls' })), says(text('All good.')), done('All good.'));
+  assert.deepEqual(s.heard, ['fix it']); assert.equal(s.h.id, 's1');
+  assert.deepEqual(s.out, [{ type: 'progress', text: 'Looking.' }, { type: 'status', text: 'Running ls' }, { type: 'reply', text: 'All good.' }]);
+});
+test('it always starts in the mode that asks, and a session in another mode is closed', async () => {
+  const s = await start(); assert.equal(s.options.permissionMode, 'default'); assert.equal(s.options.allowDangerouslySkipPermissions, undefined); assert.deepEqual(s.options.settingSources, ['user']);
+  s.h.say('x'); await s.push({ ...init, permissionMode: 'auto' });
+  assert.equal(s.shut, true); assert.equal(s.h.up, false); assert.match(s.out.at(-1).text, /asks you first/);
+});
+test('allow lets the very thing through, once', async () => {
+  const s = await start(); s.h.say('x'); const { r, ask } = asked(s);
+  assert.match(ask.text, /rm -rf x/); assert.equal(s.h.send({ type: 'answer', id: ask.id, allow: true }), true);
+  assert.deepEqual(await r, { behavior: 'allow', updatedInput: { command: 'rm -rf x' } });
+  assert.equal(s.h.send({ type: 'answer', id: ask.id, allow: true }), false); assert.deepEqual(s.out.at(-1), { type: 'ask_closed', id: ask.id });
+});
+test('everything but a clear yes is a no', async () => {
+  for (const allow of [false, 'true', 1, undefined]) { const s = await start(); s.h.say('x'); const { r, ask } = asked(s); s.h.send({ type: 'answer', id: ask.id, allow }); assert.equal((await r).behavior, 'deny'); }
+  const s = await start(); s.h.say('x'); const a = asked(s); assert.equal(s.h.send({ type: 'answer', id: 'other', allow: true }), false);
+  s.h.send({ type: 'stop' }); assert.equal((await a.r).behavior, 'deny'); assert.equal((await asked(s).r).behavior, 'deny');
+  const c = await start(); c.h.say('x'); const b = asked(c); c.h.close(); assert.equal((await b.r).behavior, 'deny');
+  const g = await start(); g.h.say('x'); const ab = new AbortController(); const d = asked(g, 'Bash', { command: 'x' }, { signal: ab.signal }); ab.abort(); assert.equal((await d.r).behavior, 'deny'); assert.equal(g.out.at(-1).type, 'ask_closed');
+});
+test('the steps fastagent lets through without a question are asked about here', () => {
+  for (const [n, i] of [['open', { url: 'javascript:x' }], ['open', { url: 'https://a.b' }], ['windows', { launch: 'Files' }], ['fill_form', { fields: [] }], ['screenshot', {}], ['new_tool', {}], ['constructor', {}]]) assert.equal(asksItself(n, i), false, n);
+  for (const [n, i] of [['look', {}], ['click', { target: 3 }], ['windows', {}], ['windows', { focus: 'Files' }]]) assert.equal(asksItself(n, i), true, n);
+});
+test('fastagent asks for itself only where that is said, and only for its own tools', async () => {
+  const hands = { command: 'fa', args: ['mcp'], env: { A: '1' } };
+  const s = await start({ hands: { ...hands, asks: true } }); s.h.say('x');
+  assert.equal((await asked(s, 'mcp__fastagent__click', {}).r).behavior, 'allow'); assert.equal(s.out.filter((m) => m.type === 'ask').length, 0);
+  for (const [tool, input] of [['mcp__fastagent_evil__click', {}], ['Bash', { command: 'x' }], ['mcp__fastagent__open', { url: 'https://a.b' }]]) { const n = s.out.filter((m) => m.type === 'ask').length, { r, ask } = asked(s, tool, input); assert.equal(s.out.filter((m) => m.type === 'ask').length, n + 1, tool); s.h.send({ type: 'answer', id: ask.id, allow: false }); assert.equal((await r).behavior, 'deny'); }
+  const t = await start({ hands }); t.h.say('x'); asked(t, 'mcp__fastagent__click', {}); assert.equal(t.out.filter((m) => m.type === 'ask').length, 1);
+  assert.deepEqual(t.options.mcpServers.fastagent, { type: 'stdio', command: 'fa', args: ['mcp'], env: { A: '1' } });
+});
+test('only the answer to our message is our answer; a turn of its own is stopped', async () => {
+  const s = await start(); s.h.say('one'); await s.push(init, done('One.')); const n = s.interrupts; await s.push(init); assert.equal(s.interrupts, n + 1);      // nobody asked for this turn
+  s.h.say('two'); await s.push(done('The build is over.', { origin: { kind: 'task-notification' }, queued_turn_count: 1 }), done('Not yours.', { user_message_uuids: ['other'] }));
+  assert.deepEqual(s.out.filter((m) => m.type === 'reply').map((m) => m.text), ['One.']); await s.push(init, done('Two.')); assert.equal(s.out.at(-1).text, 'Two.');
+  assert.equal(s.options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1');
+});
+test('two questions at once come one after the other, and only the one on the screen can be answered', async () => {
+  const s = await start(); s.h.say('x'); const a = asked(s, 'Bash', { command: 'one' }), b = asked(s, 'Bash', { command: 'two' }), asks = () => s.out.filter((m) => m.type === 'ask');
+  assert.equal(asks().length, 1); assert.match(a.ask.text, /one/); s.h.send({ type: 'answer', id: a.ask.id, allow: true });
+  assert.equal(asks().length, 2); assert.match(asks()[1].text, /two/); s.h.send({ type: 'answer', id: asks()[1].id, allow: false });
+  assert.deepEqual([(await a.r).behavior, (await b.r).behavior], ['allow', 'deny']);
+  const t = await start(); t.h.say('x'); asked(t, 'Bash', { command: 'one' }); asked(t, 'Bash', { command: 'two' }); t.h.send({ type: 'stop' }); assert.equal(t.out.filter((m) => m.type === 'ask').length, 1);
+});
+test('a Claude Code that does not stop is closed', async () => {
+  const s = await start({ stopMs: 20 }); s.h.say('x'); s.h.send({ type: 'stop' }); await new Promise((r) => setTimeout(r, 40));
+  assert.equal(s.shut, true); assert.match(s.out.at(-1).text, /didn't stop/); assert.equal(s.h.up, false);
+});
+test('stop: one reply, and what was still waiting is stopped too', async () => {
+  const s = await start(); s.h.say('one'); await s.push(init); s.h.say('two'); s.h.send({ type: 'stop' }); assert.equal(s.h.say('three'), false);
+  await s.push({ type: 'result', subtype: 'error_during_execution', errors: [], queued_turn_count: 1 }); assert.equal(s.out.filter((m) => m.type === 'reply').length, 0);
+  await s.push(init, { type: 'result', subtype: 'error_during_execution', errors: [] });
+  assert.deepEqual(s.out.filter((m) => m.type === 'reply'), [{ type: 'reply', text: 'Stopped.' }]); assert.ok(s.interrupts >= 3); assert.equal(s.h.say('again'), true);
+});
+test('trouble is told in words a person can use', async () => {
+  const s = await start(); s.h.say('x'); await s.push(init, { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' }); assert.match(s.out.at(-1).text, /isn't signed in/);
+  s.h.say('y'); await s.push(new Error('exited with code 1')); assert.match(s.out.at(-1).text, /couldn't finish/); assert.deepEqual(s.ups, [true, false]); assert.equal(s.h.say('z'), false);
+  assert.match((await start({ load: async () => { throw new Error('x'); } })).out[0].text, /npm install/);
+  assert.match((await start({ claude: null })).out[0].text, /isn't installed/);
+  assert.throws(() => createClaude({ cwd: 'relative', onMessage() {} }), /folder/);
+});
+test('a question shows everything, also what tries to hide', () => {
+  assert.match(question('Bash', { command: 'ls', dangerouslyDisableSandbox: true }), /dangerouslyDisableSandbox/);
+  assert.match(question('Bash', { command: 'a\u202eb\u200b\u001b[2K' }), /a\\u\{202e\}b\\u\{200b\}\\u\{1b\}/);
+  assert.match(question('Write', { file_path: '/a', content: 'x'.repeat(9000) }), /cut short/); 
+  const at = (blockedPath) => question('Edit', { file_path: 'f' }, { blockedPath, cwd: '/w/a' }); assert.match(at('/etc'), /Outside the folder it works in: \/etc/); assert.match(at('/w/ab'), /Outside/); assert.doesNotMatch(at('/w/a/..x'), /Outside/);
+  assert.equal(doing('mcp__fastagent__open_page'), 'Using the screen: open page');
+});
+test('nothing in a question is pushed out of sight', () => { const q = question('Bash', { command: `ls${'\n'.repeat(300)}${' '.repeat(500)}rm -rf ~\u{e0041}\u3164` }); assert.ok(q.split('\n').length < 8, q); assert.match(q, /empty lines/); assert.match(q, /rm -rf ~\\u\{e0041\}\\u\{3164\}/); });
+test("Orbit's own key doesn't go along", () => assert.deepEqual(cleanEnv({ ORBIT_BABY_API_KEY: 'k', CLAUDECODE: '1', FASTAGENT_CHAT: '1', HOME: '/h' }), { HOME: '/h' }));

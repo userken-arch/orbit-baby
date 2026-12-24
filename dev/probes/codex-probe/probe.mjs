@@ -1,0 +1,18 @@
+import { spawn } from 'node:child_process';
+const [,, home, cwd, mcp] = process.argv;
+const p = spawn('codex', ['app-server'], { env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe','pipe','inherit'] });
+let n = 0, buf=''; const wait = new Map();
+const rq = (method, params) => new Promise((ok) => { const id = ++n; wait.set(id, ok); p.stdin.write(JSON.stringify({ id, method, params })+'\n'); });
+p.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0,i)); buf = buf.slice(i+1); if (m.id && wait.has(m.id)) wait.get(m.id)(m.result ?? { ERR: m.error }); else console.log('N', JSON.stringify(m).slice(0,400)); } });
+const show = (l, o) => console.log(l, JSON.stringify(o).slice(0, 1500));
+show('init', await rq('initialize', { clientInfo: { name: 'orbit', title: 'Orbit', version: '1' }, capabilities: null }));
+p.stdin.write(JSON.stringify({ method: 'initialized' })+'\n');
+show('account', await rq('account/read', {}));
+const t = await rq('thread/start', { cwd, approvalsReviewer: 'user', config: { 'mcp_servers.fastagent': { command: process.execPath, args: [mcp], env: { A: 'b' }, env_vars: ['WAYLAND_DISPLAY'], tool_timeout_sec: 660, startup_timeout_sec: 30 } } });
+show('thread', t);
+await new Promise((r) => setTimeout(r, 2500));
+show('mcp', await rq('mcpServerStatus/list', { threadId: t.thread?.id }));
+show('resume-empty', await rq('thread/resume', { threadId: '019b0000-0000-7000-8000-000000000000', excludeTurns: true }));
+console.log('children before', p.pid);
+p.stdin.end(); const t0 = Date.now(); p.on('exit', (c, s) => console.log('exit', c, s, Date.now()-t0));
+setTimeout(() => { if (p.exitCode === null) { console.log('still alive after 5 s'); p.kill(); } }, 5000).unref();

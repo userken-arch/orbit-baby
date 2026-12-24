@@ -18,9 +18,10 @@ const PROVIDERS = {
   groq:       { prefix: /^gsk_/,    kind: 'openai',    baseUrl: 'https://api.groq.com/openai/v1',  model: 'qwen/qwen3.8-27b' },
 };
 
+export const configDir = (env = process.env, home = homedir()) => join(env.XDG_CONFIG_HOME || join(home, '.config'), 'orbit-baby');
 export const keyFiles = (env = process.env, home = homedir()) => [
   env.ORBIT_BABY_KEY_FILE,
-  join(home, '.config/orbit-baby/api_key'),
+  join(configDir(env, home), 'api_key'),
   join(home, 'Projects/homelab/groq_api_key.txt'),     // same lookup fastagent uses
 ].filter(Boolean);
 
@@ -30,11 +31,26 @@ export function findKey(env = process.env, files = keyFiles(env)) {
   return '';
 }
 
-// The one key → { name, kind, baseUrl, model, key }, or null without a key.
-export function pickProvider(env = process.env, key = findKey(env)) {
+// What the person chose in Orbit itself (setup.mjs writes it): { key } or { baseUrl, model, key? }. It wins over the key files,
+// and the environment wins over it. One file, so that a key never ends up with a server it isn't for.
+export const modelFile = (env, home) => join(configDir(env, home), 'model.json');
+export const setByEnv = (env = process.env) => ['ORBIT_BABY_API_KEY', 'ORBIT_BABY_KEY_FILE', 'ORBIT_BABY_BASE_URL'].find((k) => (env[k] || '').trim()) || null;
+export function savedModel(env = process.env, home = homedir()) {
+  try { const m = JSON.parse(readFileSync(modelFile(env, home), 'utf8')); return m && (m.key || m.baseUrl) ? m : null; } catch { return null; }
+}
+export const providerOf = (key) => Object.keys(PROVIDERS).find((n) => PROVIDERS[n].prefix.test(key)) || null;
+export const defaultsOf = (name) => PROVIDERS[name];
+
+// The one key → { name, kind, baseUrl, model, key }, or null without a key (a server of one's own may have none).
+export function pickProvider(env = process.env, key, home = homedir()) {
+  if (key === undefined) {
+    const saved = setByEnv(env) ? null : savedModel(env, home);
+    if (saved?.baseUrl) return { name: 'custom', kind: 'openai', baseUrl: saved.baseUrl, model: env.ORBIT_BABY_MODEL || saved.model || '', key: saved.key || '' };
+    key = saved?.key || findKey(env, keyFiles(env, home));
+  }
   if (!key) return null;
   const custom = (env.ORBIT_BABY_BASE_URL || '').replace(/\/$/, '');
-  const name = Object.keys(PROVIDERS).find((n) => PROVIDERS[n].prefix.test(key));
+  const name = providerOf(key);
   if (custom) return { name: 'custom', kind: /api\.anthropic\.com/.test(custom) ? 'anthropic' : 'openai', baseUrl: custom, model: env.ORBIT_BABY_MODEL || PROVIDERS[name]?.model || '', key };
   if (!name) throw new Error("This API key's provider isn't known from its prefix. Set ORBIT_BABY_BASE_URL and ORBIT_BABY_MODEL.");
   const { kind, baseUrl, model } = PROVIDERS[name];
@@ -74,7 +90,9 @@ export function makeBrain({ name = 'custom', kind, baseUrl, model, key, onWait =
   const url = claude ? `${baseUrl}/messages` : `${baseUrl}/chat/completions`;
   const headers = claude
     ? { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2026-10-21' }
-    : { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
+    : { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) };
+  // A server can repeat the key in its error, and an error is shown and logged.
+  const words = (...a) => { const m = modelError(...a); return key ? m.replaceAll(key, '(your key)') : m; };
   const quirks = claude ? {} : {
     ...(name === 'groq' && /qwen/i.test(model) ? { reasoning_format: 'hidden' } : {}),
     ...(name === 'openrouter' ? { reasoning: { effort: 'low', exclude: true } } : {}),
@@ -96,12 +114,12 @@ export function makeBrain({ name = 'custom', kind, baseUrl, model, key, onWait =
         text = (await r.text()).slice(0, 600);
       } catch (e) {
         if (signal?.aborted || begun) throw e;       // half an answer is shown already: a retry would repeat it
-        const why = quiet.signal.aborted ? `no answer in ${Math.round(turnMs / 1000)} s` : (e.cause?.code || e.message);
+        const why = quiet.signal.aborted ? `no answer in ${Math.round(turnMs / 1000)} s` : (e.cause?.code || (key ? String(e.message).replaceAll(key, '(your key)') : e.message));
         if (++dropped > 2) throw new Error(`Couldn't reach the model (${why}). Check the connection and try again.`);
         await sleep(1000 * dropped, signal);
         continue;
       } finally { clearTimeout(timer); }
-      console.error(`brain: HTTP ${r.status} from ${name}: ${modelError(r.status, text, 0, name)}`);
+      console.error(`brain: HTTP ${r.status} from ${name}: ${words(r.status, text, 0, name)}`);
       const cap = tokenCap(text), after = Number(r.headers.get('retry-after'));
       if (cap && cap < payload.max_tokens) { payload = { ...payload, max_tokens: cap }; continue; }
       const today = /per day|TPD|RPD/i.test(text);   // out for the day: waiting changes nothing
@@ -113,7 +131,7 @@ export function makeBrain({ name = 'custom', kind, baseUrl, model, key, onWait =
           continue;
         }
       }
-      throw new Error(modelError(r.status, text, after, name));
+      throw new Error(words(r.status, text, after, name));
     }
     throw new Error('The model is rate-limited right now; try again in a minute.');
   }

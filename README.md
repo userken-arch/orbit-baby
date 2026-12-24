@@ -35,7 +35,20 @@ yet: see [HANDOFF.md](HANDOFF.md).
   task ends there; the model isn't asked. A "done" about playing or pausing is checked against the page's
   player first, and says so when it couldn't be checked.
 
-No npm dependencies. The orb needs Python, GTK4 and gtk4-layer-shell (Arch packages).
+One npm package, the Claude Agent SDK, needed only for Claude Code behind the Rust app (`npm install`). The orb needs Python, GTK4 and gtk4-layer-shell (Arch packages).
+
+## Who answers, in the Rust app (`app/`)
+
+The **Model** button (or `orbit setup`) asks who should answer. The choice is kept in `~/.config/orbit-baby/brain.json`.
+
+- **My own key**: Orbit's own loop, with Anthropic, OpenRouter, Groq or any OpenAI-compatible server.
+- **An agent you have installed**, in a folder you name, with its own login and settings: Claude Code (Agent SDK), Codex (`codex app-server`),
+  or OpenCode, Gemini CLI, Copilot CLI and Cursor (Agent Client Protocol). Only what is found on `PATH` is offered.
+
+What you type goes to the agent, with selected text if "Sees" is on. The orb shows its steps, its permission questions (Allow means once) and its answer;
+Stop interrupts it. The conversation goes on until you type `/new`, put it away with ✕, or choose another agent or folder. An agent that is set up
+not to ask, asks nothing here either. All of them use Orbit's one fastagent, through `harness/bridge.mjs`, with the checks of `guard.mjs` in front, and only
+while a turn runs. How a harness is written: [harness/README.md](harness/README.md).
 
 ## Run
 
@@ -96,8 +109,20 @@ URL, so the window rule matches that. The server only accepts requests whose `Ho
 `127.0.0.1:7474`/`localhost:7474` (blocks DNS rebinding and cross-site POSTs), and `/api/say` insists on
 an `Origin`, because what it sends arrives in Claude Code as your own words.
 
+## The Rust prototype (`app/`) with your own key
+
+`cd app && cargo build --release && target/release/orbit`: the orb and the panel as one program, on Hyprland, Sway, KDE and GNOME (with `gnome/`).
+
+- **The key:** without one the panel asks for it: Anthropic, OpenRouter, Groq, or any OpenAI-compatible server by address and model, also a local
+  one without a key. It is kept in `~/.config/orbit-baby/model.json`, readable only by you; **Model** in the panel or `orbit setup` changes it. The variables above win over it.
+- **Doing:** a request that starts with something to do ("open…", "send…") folds the panel into the orb, which shows each step with **Stop**, fastagent's
+  **Allow / Don't**, and what came of it. Don't, Stop or no answer ends the task in code (`server.mjs` `actFor`, `hands.mjs`).
+- **Checked by Orbit itself** (`guard.mjs`): only http and https addresses are opened, a file is attached to a page only after you have seen its real
+  path and the site and said yes, and `FASTAGENT_RISK` isn't passed on.
+- **Tests without a key:** `app/tests-linux/run.sh` (hidden desktops), and `CDP_BASE=… node dev/check-hands.mjs` (the real fastagent in a browser to spare).
+
 ## Limits
 
-- Linux + Hyprland + Chromium only.
+- The first Orbit (`orb.py`, `web/`) is for Linux + Hyprland + Chromium only.
 - Any program running as you can still reach the server and the socket; the checks above stop web pages.
 - Groq's free tier allows so few tokens a minute that a task of more than two or three steps mostly waits.

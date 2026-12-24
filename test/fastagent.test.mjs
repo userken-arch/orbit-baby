@@ -44,5 +44,5 @@ test('nothing anywhere: the task fails with words that say what to do', async (t
   await assert.rejects(createMcp({ command: () => find() }).connect(), /isn't installed.*PATH.*ORBIT_BABY_FASTAGENT/);
 });
 test('Orbit\'s copy never takes the chat socket', () => {
-  assert.deepEqual(fastagentServer('http://x').env, { CDP_BASE: 'http://x', FASTAGENT_CHAT: '0' });
+  assert.deepEqual(fastagentServer('http://x').env, { CDP_BASE: 'http://x', FASTAGENT_CHAT: '0', FASTAGENT_RISK: undefined, FASTAGENT_FILE_PICKERS: undefined });
 });

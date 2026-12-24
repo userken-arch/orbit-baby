@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
 createInterface({ input: process.stdin }).on('line', (l) => {
   const m = JSON.parse(l), ok = (result) => out({ jsonrpc: '2.0', id: m.id, result });
-  if (m.method === 'initialize') return ok({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake' }, instructions: 'be nice' });
+  if (m.method === 'initialize') return ok({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' }, instructions: 'be nice' });
   if (m.method === 'tools/list') return ok({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] });
   if (m.method === 'notifications/cancelled') return process.stderr.write('');
   if (m.method !== 'tools/call') return;

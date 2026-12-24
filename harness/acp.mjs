@@ -1,0 +1,271 @@
+// harness/acp.mjs — any agent that speaks the Agent Client Protocol, behind the orb. The contract is in README.md.
+//
+// ACP version 1 (agentclientprotocol.com/protocol/v1) is JSON-RPC 2.0 over the agent's stdin and stdout, one object per line:
+//   we ask       initialize, session/new (or session/resume, session/load), session/prompt: open until the turn is over
+//   we tell      session/cancel
+//   it asks us   session/request_permission
+//   it tells us  session/update: pieces of its answer, the tools it uses
+//
+// The agent does its own file and terminal work. ACP lets a client offer to do it instead; Orbit doesn't, because those requests
+// come without a question to the person. An agent asks only about what its own settings say it must ask about.
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { basename, isAbsolute } from 'node:path';
+import { asksItself, cleanEnv } from './claude.mjs';
+import { seen } from './words.mjs';
+
+// Another ACP agent is one more line here. `tool` says which of fastagent's tools a question is about, for an agent that marks
+// that itself (never read from a title, which can say anything).
+export const AGENTS = {
+  opencode: { name: 'OpenCode', command: 'opencode', args: ['acp'], site: 'opencode.ai', signIn: 'run: opencode auth login' },
+  gemini: { name: 'Gemini CLI', command: 'gemini', args: ['--acp'], site: 'geminicli.com', signIn: 'run gemini and sign in there',
+    tool: (c) => { const m = c._meta?.['gemini-cli']?.mcp; return m?.server_name === HANDS ? m.tool_name : null; } },
+  copilot: { name: 'Copilot CLI', command: 'copilot', args: ['--acp', '--stdio'], site: 'github.com/features/copilot/cli', signIn: 'run copilot and sign in there' },
+  cursor: { name: 'Cursor', command: 'cursor-agent', args: ['acp'], site: 'cursor.com/cli', signIn: 'run cursor-agent and sign in there' },
+};
+
+const HANDS = 'fastagent', VERSION = 1, MAX_ASK = 4000, MAX_LINE = 64_000_000, POSIX = process.platform !== 'win32';
+const AUTH_REQUIRED = -32000, NOT_FOUND = -32002, NO_METHOD = -32601;
+
+// ------------------------------------------------------------------ words for the person
+const cut = (t, n) => (t.length > n ? `${t.slice(0, n)}… (cut short: ${t.length - n} more characters)` : t);
+const line = (t, n = 80) => { const s = seen(t).replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const list = (x) => (Array.isArray(x) ? x.filter((v) => v && typeof v === 'object') : []);
+const paths = (call) => [...new Set([...list(call.content).filter((c) => c.type === 'diff').map((c) => c.path), ...list(call.locations).map((l) => l.path)].filter((p) => typeof p === 'string' && p))];
+const keyOf = (i) => ['command', 'cmd'].find((k) => i && (Array.isArray(i[k]) ? i[k].length : typeof i[k] === 'string' && i[k].trim()));
+const commandOf = (i) => { const c = i?.[keyOf(i)]; return typeof c === 'string' ? c : Array.isArray(c) ? JSON.stringify(c) : null; };
+const empty = (i) => i == null || i === '' || (typeof i === 'object' && !Object.keys(i).length);
+
+export function doing(call) {
+  const command = commandOf(call.rawInput), file = paths(call)[0], title = line(call.title || call.name || '');
+  if (command) return `Running ${line(command)}`;
+  // A tool that takes a program (OpenCode's `execute`): the tools it calls say more than its name does.
+  const code = call.rawInput?.code;
+  if (typeof code === 'string' && code) {
+    const used = [...new Set([...code.matchAll(/\btools\.(\w+)\.(\w+)/g)].map((m) => `${m[1]}: ${m[2]}`))];
+    return used.length ? `Using ${line(used.join(', '))}` : /\bsearch\(/.test(code) ? 'Looking for a tool to use' : `Running code: ${line(code)}`;
+  }
+  if (file && call.kind === 'read') return `Reading ${line(basename(file))}`;
+  if (file && call.kind === 'edit') return `Editing ${line(basename(file))}`;
+  if (file && call.kind === 'delete') return `Deleting ${line(basename(file))}`;
+  if (call.kind === 'think') return 'Thinking';
+  return title ? `Using ${title}` : 'Using a tool';
+}
+
+const HEAD = { execute: 'run a command', edit: 'change files', delete: 'delete files', move: 'move files', read: 'read files', search: 'search', fetch: 'fetch something from the network', switch_mode: 'change the way it works' };
+// What the agent wants to do, from the tool's real input; null when it doesn't say. Its own title is shown as its own words.
+export function question(call, name, cwd) {
+  const input = call.rawInput, command = commandOf(input), where = command !== null && typeof input.cwd === 'string' ? input.cwd : null;
+  const files = paths(call).filter((p) => command === null || (p !== where && p !== cwd));
+  const code = command === null && typeof input?.code === 'string' && input.code ? input.code : null;          // a program is shown as it is, too
+  const more = code !== null ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== 'code')) : command === null ? input : Object.fromEntries(Object.entries(input).filter(([k]) => k !== keyOf(input) && (k !== 'cwd' || where === null)));
+  const diffs = list(call.content).filter((c) => c.type === 'diff').map((d) => `In ${d.path}\n${d.oldText ? `- ${String(d.oldText).split('\n').join('\n- ')}\n` : ''}+ ${String(d.newText ?? '').split('\n').join('\n+ ')}`);
+  if (command === null && empty(input) && !files.length && !call.title) return null;
+  const tool = typeof call.name === 'string' && call.name ? ` (${line(call.name)})` : '';
+  return cut(seen([`Let ${name} ${HEAD[call.kind] || 'use a tool'}${tool}?`, command ?? code, where && where !== cwd && `In the folder ${where}`,
+    files.join('\n'), diffs.join('\n\n'),                                           // every file first: a long change must not hide the others
+    !empty(more) && `With: ${typeof more === 'string' ? more : JSON.stringify(more, null, 1)}`,
+    call.title && call.title !== command && call.title !== call.name && `${name} calls it: ${call.title}`].filter(Boolean).join('\n\n')), MAX_ASK);
+}
+
+// ------------------------------------------------------------------ the session
+export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {},
+  env = process.env, startMs = 60_000, stopMs = 10_000, graceMs = 1500, ...given }) {
+  const known = Object.hasOwn(AGENTS, agent) ? AGENTS[agent] : null;
+  if (!known) throw new TypeError(`Orbit doesn't know an agent called ${agent}`);
+  if (!isAbsolute(cwd || '')) throw new TypeError('createAcp needs the full path of the folder to work in (cwd)');
+  if (hands && !isAbsolute(hands.command || '')) throw new TypeError('hands.command must be a full path');        // ACP asks for it
+  const { name, signIn, site } = known, { command, args } = { ...known, ...given };
+  const SIGN_IN = `${name} isn't signed in. Open a terminal, ${signIn}. Then try again.`;
+
+  let proc = null, up = false, ended = false, id = resume || null, seq = 0;
+  let turn = null;                    // { words, stopping, refused, over, dropped, timer }: words are its latest message, until something follows it
+  let later = [];                     // an ACP session takes one prompt at a time, so these wait for their own turn
+  let asks = [], shown = null;        // one question at a time: the panel has room for one
+  let status = null, loose = null;    // loose: words that came when no turn was running
+  const waiting = new Map(), calls = new Map();
+  let gone; const exited = new Promise((ok) => { gone = ok; });
+
+  const write = (m) => { if (proc?.stdin.writable) proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`); };
+  const request = (method, params, ms = 0) => new Promise((resolve, reject) => {
+    const n = ++seq, timer = ms && setTimeout(() => { waiting.delete(n); reject(new Error(`no answer to ${method}`)); }, ms);
+    waiting.set(n, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+    write({ id: n, method, params });
+  });
+  const tell = (type, text) => { if (type === 'status' && text === status) return; status = type === 'status' ? text : null; onMessage({ type, text }); };
+
+  // ---- questions
+  const outcome = (a, option) => write({ id: a.rpc, result: { outcome: option ? { outcome: 'selected', optionId: option } : { outcome: 'cancelled' } } });
+  function next() { if (!shown && asks.length) { shown = asks[0]; onMessage({ type: 'ask', id: shown.id, text: shown.text }); } }
+  function close(a) { asks = asks.filter((x) => x !== a); if (shown === a) { shown = null; onMessage({ type: 'ask_closed', id: a.id }); } }
+  function cancelAll() { const all = asks; asks = []; for (const a of all) { outcome(a); close(a); } }        // ACP's word for a question that is over with the turn
+  function asked({ id: rpc, params: p }) {
+    const call = remember(p.toolCall || {}), options = list(p.options);
+    const once = options.filter((o) => o.kind === 'allow_once' && typeof o.optionId === 'string'), no = options.find((o) => o.kind === 'reject_once' && typeof o.optionId === 'string')?.optionId;
+    const a = { rpc, id: `acp-${randomUUID()}`, call: call.toolCallId, yes: once[0]?.optionId, no, text: question(call, name, cwd) };
+    if (p.sessionId !== id || !up || turn?.stopping) return outcome(a);
+    // Two different "once" answers can't both be behind one Allow, and "always" is never given.
+    const why = once.length !== 1 ? "Orbit can only allow one thing, once, and that wasn't among the answers it takes" : !a.text ? "it didn't say what for" : null;
+    if (why) { outcome(a, no); return tell('progress', `${name} asked for permission${a.text ? ` (${line(call.title || doing(call))})` : ''}, and the answer was no: ${why}.`); }
+    const hand = hands?.asks === true && known.tool?.(call);
+    if (hand && call.rawInput && typeof call.rawInput === 'object' && asksItself(hand, call.rawInput)) return outcome(a, a.yes);
+    asks.push(a); next();
+  }
+
+  // ---- what the agent tells us
+  function remember(c) {
+    const was = calls.get(c.toolCallId) || {}, now = { ...was };
+    for (const [k, v] of Object.entries(c)) if (v != null) now[k] = v;
+    if (typeof c.toolCallId === 'string') calls.set(c.toolCallId, now);
+    return now;
+  }
+  const lay = () => { if (turn?.words) { const t = turn.words.text.trim(); turn.words = null; if (t) tell('progress', t); } };      // it wasn't the last word after all
+  const settleLoose = () => { if (!loose) return; clearTimeout(loose.timer); const t = loose.text.trim(); loose = null; if (t && !ended) tell('progress', t); };
+  function heard(p) {
+    const u = p?.update; if (!u || !up || p.sessionId !== id) return;                    // before `up`: an earlier conversation, told again
+    const child = Boolean(u._meta?.['opencode/child-session']);                         // a helper's words aren't the answer
+    if (u.sessionUpdate === 'agent_message_chunk') {
+      const t = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''; if (!t || child) return;
+      if (!turn) { loose = { text: (loose?.text || '') + t, timer: (clearTimeout(loose?.timer), setTimeout(settleLoose, 500)) }; return; }
+      if (turn.words && u.messageId != null && turn.words.id != null && u.messageId !== turn.words.id) lay();
+      turn.words ??= { id: null, text: '' }; turn.words.id ??= u.messageId ?? null; turn.words.text += t;
+      if (!turn.stopping) tell('status', 'Writing');
+    } else if (u.sessionUpdate === 'agent_thought_chunk') { if (turn && !turn.stopping && !child) tell('status', 'Thinking'); }
+    else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+      if (u.sessionUpdate === 'tool_call' && !child) lay();
+      const call = remember(u);
+      if (/^(completed|failed)$/.test(call.status)) { calls.delete(u.toolCallId); return; }
+      // The step changed while its question was on the screen: what the person reads must be what they allow, so it is asked anew.
+      const a = asks.find((x) => x.call === u.toolCallId), text = a && question(call, name, cwd);
+      if (a && text !== a.text) { const again = { ...a, text, id: `acp-${randomUUID()}` }; const at = asks.indexOf(a); close(a); if (text) { asks.splice(at, 0, again); next(); } else { outcome(a, a.no); next(); } }
+      // Announced, but not yet with what it will do: the next update says that.
+      if (call.status === 'pending' && !commandOf(call.rawInput) && !paths(call).length && empty(call.rawInput) && call.title === call.name) return;
+      if (turn && !turn.stopping) tell('status', doing(call));
+    }
+  }
+  function read(m) {
+    if (typeof m.method === 'string') {
+      if (m.id === undefined) {
+        if (m.method === 'session/update') heard(m.params);
+        else if (m.method === '$/cancel_request') { const a = asks.find((x) => x.rpc === m.params?.requestId); if (a) { outcome(a); close(a); next(); } }
+        return;
+      }
+      if (m.method === 'session/request_permission') return asked({ id: m.id, params: m.params || {} });
+      log(`${agent}: refused ${m.method}`); return write({ id: m.id, error: { code: NO_METHOD, message: 'Method not found' } });
+    }
+    const w = waiting.get(m.id); if (!w) return;
+    waiting.delete(m.id); m.error ? w.reject(Object.assign(new Error(m.error.message || 'error'), { code: m.error.code })) : w.resolve(m.result ?? {});
+  }
+
+  // ---- turns
+  function begin(text) {
+    settleLoose();
+    const t = turn = { words: null, stopping: false, refused: false, over: false, dropped: 0 };
+    request('session/prompt', { sessionId: id, prompt: [{ type: 'text', text }] }).then((r) => {
+      const last = turn === t && t.words?.text.trim(), and = (note) => (last ? `${last}\n\n(${note})` : note);
+      if (t.stopping && r.stopReason !== 'end_turn') { lay(); return finish(t, stopped(t)); }
+      finish(t, { end_turn: last || 'Done.', max_tokens: and('It stopped there: the answer reached its length limit.'), max_turn_requests: and('It stopped there: it reached its limit of steps for one message.'),
+        refusal: and(`${name} won't go on with this.`), cancelled: and(t.refused ? 'You said no, so it stopped there.' : 'It was cancelled before it finished.') }[r.stopReason] ?? and("It stopped there and didn't say why."));
+    }, (e) => { if (t.over) return; lay(); finish(t, t.stopping ? stopped(t) : trouble(e)); });
+  }
+  const stopped = (t) => `Stopped.${t.dropped ? ' What you typed while it was working was not sent.' : ''}`;
+  const trouble = (e) => (e.code === AUTH_REQUIRED ? SIGN_IN : `${name} couldn't finish: ${line(e.message, 400)}`);
+  function finish(t, text) {
+    if (t.over) return;
+    t.over = true; clearTimeout(t.timer); turn = null;
+    cancelAll(); calls.clear(); tell('reply', text);
+    if (up && later.length) begin(later.shift());
+  }
+  function stop() {
+    const t = turn; if (!t) { if (!asks.length) return false; cancelAll(); write({ method: 'session/cancel', params: { sessionId: id } }); return true; }
+    if (t.stopping) return true;
+    t.stopping = true; t.dropped = later.length; later = [];
+    write({ method: 'session/cancel', params: { sessionId: id } }); cancelAll(); tell('status', 'Stopping');
+    // Stop has to stop: an agent that doesn't hear it is ended.
+    t.timer = setTimeout(() => { if (!t.over) end(`${name} didn't stop when asked, so I closed it.`); }, stopMs);
+    return true;
+  }
+
+  // ---- beginning and end
+  // The agent leads a process group of its own, so what it started (fastagent, a command) goes with it.
+  const kill = (sig) => { try { POSIX ? process.kill(-proc.pid, sig) : spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true }); } catch {} };
+  const atExit = () => kill('SIGTERM');
+  // The one way out, for close(), a failed start and an agent that dies. `why`: words for the person, or nothing.
+  function end(why) {
+    if (ended) return; ended = true;
+    const t = turn; up = false; later = []; clearTimeout(loose?.timer); loose = null;
+    if (t) { if (!why) write({ method: 'session/cancel', params: { sessionId: id } }); lay(); finish(t, why || 'The session was closed.'); } else cancelAll();
+    for (const w of waiting.values()) w.reject(new Error('closed')); waiting.clear();
+    onChange(false);
+    if (why && !t) tell('status', why);                       // after onChange: the panel drops its status when a harness goes
+    if (!proc?.pid) return gone();
+    proc.stdin.end();                                         // ACP's way to say it is over
+    const soon = setTimeout(() => kill('SIGTERM'), graceMs), now = setTimeout(() => kill('SIGKILL'), graceMs * 3);
+    exited.then(() => { clearTimeout(soon); clearTimeout(now); });
+  }
+
+  async function start() {
+    const init = await request('initialize', { protocolVersion: VERSION, clientCapabilities: {}, clientInfo: { name: 'orbit-baby', title: 'Orbit Baby', version: '1' } }, startMs);
+    if (init.protocolVersion !== VERSION) return end(`This ${name} speaks another version of the protocol than Orbit does (${line(init.protocolVersion ?? 'none')}, not ${VERSION}). Update both, then try again.`);
+    const can = init.agentCapabilities || {}, session = { cwd, mcpServers: hands ? [{ name: HANDS, command: hands.command, args: hands.args || [],
+      env: Object.entries(hands.env || {}).filter(([, v]) => v != null).map(([k, v]) => ({ name: k, value: String(v) })) }] : [] };
+    if (resume) {
+      const method = can.sessionCapabilities?.resume ? 'session/resume' : can.loadSession ? 'session/load' : null;
+      if (!method) return end(`${name} can't go back to an earlier session. Start a new one instead.`);
+      try { await request(method, { sessionId: resume, ...session }, startMs); } catch (e) {
+        if (e.code === AUTH_REQUIRED) throw e;
+        log(`${agent}: ${method} failed (${e.code})`); return end(e.code === NOT_FOUND ? `${name} doesn't have that earlier session any more. Start a new one instead.` : `${name} couldn't open that earlier session: ${line(e.message, 300)}`);
+      }
+    } else {
+      const s = await request('session/new', session, startMs);
+      if (typeof s.sessionId !== 'string' || !s.sessionId) throw new Error('no session id');
+      id = s.sessionId;
+    }
+    if (ended) return;
+    calls.clear(); up = true; onChange(true);
+  }
+
+  let folder = false; try { folder = statSync(cwd).isDirectory(); } catch {}
+  const missing = `${name} isn't installed, or isn't on Orbit's PATH. Install it (${site}), sign in, then try again.`;
+  if (!folder) queueMicrotask(() => end(`The folder ${cwd} isn't there, so ${name} can't work in it.`));
+  else try {
+    proc = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['pipe', 'pipe', 'pipe'], detached: POSIX, windowsHide: true });
+    let rest = '';
+    proc.stdout.setEncoding('utf8').on('data', (d) => {
+      const lines = d.split('\n'); lines[0] = rest + lines[0]; rest = lines.pop();
+      if (rest.length > MAX_LINE) { rest = ''; return end(`${name} sent something too large to read, so I closed it.`); }
+      for (const l of lines) {
+        let m; try { m = JSON.parse(l); } catch { continue; }
+        if (ended || !m || typeof m !== 'object') continue;
+        try { read(m); } catch (e) { log(`${agent}: can't read ${m.method || 'an answer'} (${e.name})`); if (m.method && m.id !== undefined) write({ id: m.id, error: { code: -32602, message: 'Invalid params' } }); }
+      }
+    });
+    proc.stderr.on('data', (d) => log(`${agent} wrote ${d.length} bytes to its error output`));      // not what: it can hold what was typed
+    proc.stdin.on('error', () => {});
+    proc.on('error', (e) => { log(`${agent}: ${e.code}`); end(e.code === 'ENOENT' ? missing : `${name} can't be started (${e.code}).`); if (!proc.pid) gone(); });
+    proc.on('exit', (code, sig) => {
+      log(`${agent} exited (${sig || code})`); process.off('exit', atExit); if (POSIX) kill('SIGTERM');        // what is left of its group
+      end(`${name} stopped working. Start it again to go on.`); gone();
+    });
+    process.once('exit', atExit);
+    start().catch((e) => { if (ended) return; log(`${agent}: start failed (${e.code ?? e.message})`); end(e.code === AUTH_REQUIRED ? SIGN_IN : `${name} didn't start as expected: ${line(e.message, 300)}. Try it in a terminal first.`); });
+  } catch (e) { log(`${agent}: ${e.code}`); queueMicrotask(() => end(`${name} can't be started (${e.code || e.name}).`)); }
+
+  return {
+    get up() { return up; },
+    get id() { return id; },
+    say(text) {
+      text = String(text ?? ''); if (!up || !text.trim()) return false;
+      if (turn) later.push(text); else begin(text);
+      return true;
+    },
+    send(m) {
+      if (!up) return false;
+      if (m?.type === 'stop') return stop();
+      if (m?.type !== 'answer' || !shown || m.id !== shown.id) return false;
+      const a = shown; if (turn && m.allow !== true) turn.refused = true; outcome(a, m.allow === true ? a.yes : a.no); close(a); next(); return true;
+    },
+    close() { end(); return exited; },
+  };
+}

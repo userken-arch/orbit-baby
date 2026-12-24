@@ -1,0 +1,173 @@
+// harness/claude.mjs — Claude Code behind the orb, through the Claude Agent SDK. The contract is in README.md.
+//
+// The SDK runs Claude Code without its terminal: here it is the `claude` the person has installed, with their login and their
+// settings. One session stays open; each say() goes into it, and canUseTool is where Claude Code asks and waits for the person.
+import { randomUUID } from 'node:crypto';
+import { accessSync, constants, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join, relative } from 'node:path';
+import { seen } from './words.mjs';
+
+const MAX_ASK = 4000, HANDS = 'fastagent';
+const NO_SDK = 'Orbit needs the Claude Agent SDK to talk to Claude Code, and it isn\'t installed. In Orbit\'s folder, run: npm install';
+const NO_CLAUDE = 'Claude Code isn\'t installed, or Orbit can\'t find it. Install it from claude.com/claude-code, then try again.';
+const NO_LOGIN = 'Claude Code isn\'t signed in. Open a terminal, run claude, and type /login. Then try again.';
+export const DENIED = 'The person said no. Don\'t try another way to do the same thing; say what you wanted to do and stop.';
+
+const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+const runs = (p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } };
+// Absolute PATH entries only: "." would run whatever the current folder holds.
+export function findClaude({ env = process.env, platform = process.platform, home = homedir() } = {}) {
+  const exe = platform === 'win32' ? 'claude.exe' : 'claude';
+  return [...(env.PATH || env.Path || '').split(delimiter).filter(isAbsolute), join(home, '.local', 'bin')].map((d) => join(d, exe)).find(runs) || null;
+}
+// Orbit's own key and settings are not Claude Code's business, and neither is a Claude Code session that Orbit was started from.
+export const cleanEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ORBIT_|FASTAGENT_|CLAUDECODE$|CLAUDE_CODE_(ENTRYPOINT|SESSION|SSE_PORT|CHILD))/.test(k)));
+
+const cut = (t, n) => (t.length > n ? `${t.slice(0, n)}… (cut short: there is more)` : t);
+const line = (t, n = 80) => { const s = seen(t).replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+
+// Steps that only look or move, and those for which fastagent asks the person itself when they send, post, buy, delete or type a password.
+// Not here, so always asked: open (a javascript: address runs in the page), launching an app, fill_form (it can attach any file), a
+// screenshot, and every tool this list doesn't know.
+const ASKS_ITSELF = { look: 1, scroll: 1, say: 1, media: 1, tabs: 1, click: 1, type: 1, key: 1, windows: (i) => i.launch === undefined };
+export const asksItself = (name, input = {}) => { const w = Object.hasOwn(ASKS_ITSELF, name) && ASKS_ITSELF[name]; return typeof w === 'function' ? w(input) : w === 1; };
+
+const hand = (tool) => (tool.startsWith(`mcp__${HANDS}__`) ? tool.slice(HANDS.length + 7) : null);
+export function doing(tool, input = {}) {
+  const file = input.file_path || input.notebook_path;
+  if (tool === 'Bash') return `Running ${line(input.command ?? '')}`;
+  if (tool === 'Read') return `Reading ${line(file ?? '')}`;
+  if (file && /^(Edit|Write|NotebookEdit)$/.test(tool)) return `Editing ${line(file)}`;
+  if (tool === 'WebSearch') return `Searching the web for ${line(input.query ?? '')}`;
+  if (tool === 'WebFetch') return `Reading ${line(input.url ?? '')}`;
+  return hand(tool) ? `Using the screen: ${hand(tool).replace(/_/g, ' ')}` : `Using ${line(tool)}`;
+}
+// The real thing, with everything it was given.
+const outside = (p, cwd) => { if (!p || !cwd) return false; const r = relative(cwd, p); return r === '..' || /^\.\.[\\/]/.test(r) || isAbsolute(r); };
+export function question(tool, input = {}, { blockedPath, cwd } = {}) {
+  const { command, description, ...rest } = input;
+  const more = Object.keys(rest).length ? `\n${JSON.stringify(rest, null, 1)}` : '';
+  const what = tool === 'Bash' && typeof command === 'string' ? `Run this command?\n${command}${more}` : `Use ${hand(tool) ? `the screen (${hand(tool)})` : tool}?\n${JSON.stringify(input, null, 1)}`;
+  return cut(seen(what + (outside(blockedPath, cwd) ? `\nOutside the folder it works in: ${blockedPath}` : '')), MAX_ASK);
+}
+
+// trusted: also load the folder's own settings and CLAUDE.md. They can hold hooks, which run without asking, so it is for folders the person trusts.
+// hands.asks: Orbit shows fastagent's own questions, so Claude Code needn't ask a second time for the steps in ASKS_ITSELF. Off unless given.
+export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, model, env = process.env, stopMs = 10_000,
+  claude = findClaude({ env }), load = () => import('@anthropic-ai/claude-agent-sdk') }) {
+  if (!isAbsolute(cwd || '') || !isDir(cwd)) throw new Error('Claude Code needs a folder to work in, and that one isn\'t there.');
+  const sent = new Set();        // our messages that no result has answered yet, by uuid
+  let q = null, up = false, closed = false, id = resume || null, busy = false, stopping = false, held = null, timer = null;
+  const asks = new Map(), inbox = []; let wake = null, shown = null;        // asks: in the order they came; the panel has room for one
+
+  const reply = (text) => { clearTimeout(timer); held = null; busy = stopping = false; onMessage({ type: 'reply', text }); };
+  function next() { if (shown || !asks.size) return; const [key, a] = asks.entries().next().value; shown = key; onMessage({ type: 'ask', id: key, text: a.text }); }
+  function settle(key, allow) {
+    const a = asks.get(key); if (!a) return false;
+    asks.delete(key); a.answer(allow); if (shown === key) { shown = null; onMessage({ type: 'ask_closed', id: key }); next(); }
+    return true;
+  }
+  // The ones nobody has seen go first, so none of them comes up in between.
+  const refuseAll = () => { for (const k of [...asks.keys()].reverse()) settle(k, false); };
+  const interrupt = () => q?.interrupt().catch((e) => log(`interrupt: ${e.name}`));
+
+  async function* words() { for (;;) { while (inbox.length) yield inbox.shift(); if (closed) return; await new Promise((r) => { wake = r; }); } }
+
+  function canUseTool(tool, input, { signal, blockedPath } = {}) {
+    if (closed || stopping || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });
+    if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    return new Promise((ok) => {
+      const key = randomUUID();
+      const gone = () => settle(key, false);
+      asks.set(key, { text: question(tool, input, { blockedPath, cwd }), answer: (allow) => { signal?.removeEventListener('abort', gone); ok(allow === true ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: DENIED }); } });
+      signal?.addEventListener('abort', gone, { once: true });
+      next();
+    });
+  }
+
+  function hear(m) {
+    if (m.session_id) id = m.session_id;
+    if (m.type === 'system' && m.subtype === 'init') {
+      // Asked for below. If it isn't so, the person wouldn't be asked, so this session must not go on.
+      if (m.permissionMode !== 'default') throw new Error('Claude Code didn\'t start in the mode that asks you first, so Orbit closed it.');
+      for (const s of m.mcp_servers || []) if (s.name === HANDS && s.status === 'failed') onMessage({ type: 'status', text: 'fastagent didn\'t start, so Claude can\'t use the screen' });
+      // A turn of its own (something it had left running has finished): nobody is watching and there is no Stop on the orb, so it doesn't run.
+      if (stopping || !busy) interrupt();
+      return;
+    }
+    if (m.type === 'assistant' && !m.parent_tool_use_id) {
+      for (const b of m.message?.content || []) {
+        if (b.type !== 'text' && b.type !== 'tool_use') continue;
+        // Its last words are the answer, and come again with the result; so words are passed on once something follows them.
+        if (held) { onMessage({ type: 'progress', text: held }); held = null; }
+        if (b.type === 'text') held = b.text.trim() || null; else onMessage({ type: 'status', text: doing(b.name, b.input) });
+      }
+      return;
+    }
+    if (m.type !== 'result') return;
+    refuseAll();
+    // Which message is this the answer to? Claude Code also ends turns that nobody asked for, and those are not our answer.
+    const named = m.user_message_uuids || (m.user_message_uuid ? [m.user_message_uuid] : null), ours = named ? named.filter((u) => sent.has(u)) : [];
+    const answer = named ? ours.length > 0 : sent.size > 0 && !(m.queued_turn_count > 0) && (!m.origin || m.origin.kind === 'human');
+    if (!stopping && !answer) { held = null; return; }
+    if (named) for (const u of ours) sent.delete(u); else sent.clear();
+    if (stopping && m.queued_turn_count > 0) return void interrupt();        // words that were still waiting are stopped too
+    if (stopping) { sent.clear(); return reply('Stopped.'); }
+    if (m.subtype === 'success' && !m.is_error) reply(m.result || 'Done.');
+    else reply(trouble(m.result || (m.errors || []).join('; ')));
+    if (sent.size) busy = true;
+  }
+  const trouble = (t) => (/\/login|not logged in|invalid api key|authentication/i.test(t) ? NO_LOGIN : `Claude Code couldn't finish: ${line(t || 'it didn\'t say why', 300)}`);
+
+  async function run() {
+    let sdk; try { sdk = await load(); } catch (e) { log(`sdk: ${e.code || e.name}`); throw new Error(NO_SDK); }
+    if (!claude) throw new Error(NO_CLAUDE);
+    if (closed) return;
+    q = sdk.query({ prompt: words(), options: {
+      cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
+      permissionMode: 'default', permissionPrompts: 'host',
+      settingSources: trusted ? ['user', 'project', 'local'] : ['user'],
+      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      disallowedTools: ['AskUserQuestion'],        // the orb has Allow / Don't only; Claude asks in its answer instead
+      ...(hands ? { mcpServers: { [HANDS]: { type: 'stdio', command: hands.command, args: hands.args || [], env: hands.env || {} } } } : {}),
+      stderr: () => log('claude wrote to stderr'),
+    } });
+    await q.initializationResult();
+    if (closed) return;
+    up = true; onChange(true);
+    for await (const m of q) { if (closed) return; hear(m); }
+    throw new Error('Claude Code ended.');
+  }
+  function end(why) {
+    if (closed) return; closed = true;
+    refuseAll(); wake?.(); try { q?.close(); } catch {}
+    const was = up; up = false;
+    clearTimeout(timer); const told = busy; if (told) reply(why || 'Stopped.');
+    if (was || why) onChange(false);
+    if (why && !told) onMessage({ type: 'status', text: why });
+  }
+  run().catch((e) => { if (closed) return; log(`claude: ${e.name}`); end([NO_SDK, NO_CLAUDE].includes(e.message) || /Orbit closed it/.test(e.message) ? e.message : trouble(e.message)); });
+
+  return {
+    get up() { return up; },
+    get id() { return id; },
+    say(text) {
+      text = String(text ?? '').trim();
+      if (!up || stopping || !text) return false;
+      busy = true;
+      const uuid = randomUUID(); sent.add(uuid);
+      inbox.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, uuid }); wake?.();
+      return true;
+    },
+    send(m) {
+      if (m?.type === 'answer') return m.id === shown && settle(m.id, m.allow === true);
+      if (m?.type !== 'stop' || !busy || !up) return false;
+      if (stopping) return true;
+      stopping = true; inbox.length = 0; refuseAll(); interrupt();
+      timer = setTimeout(() => end("Claude Code didn't stop when asked, so I closed it."), stopMs);
+      return true;
+    },
+    close() { end(); },
+  };
+}

@@ -9,7 +9,7 @@ const DRIFT: [(f32, f32, f32); 4] = [(1.0, 1.3, 0.0), (1.4, 0.9, 2.1), (0.8, 1.7
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[cfg_attr(windows, allow(dead_code))]
 pub enum Mood { Idle, Working, Done, NeedsYou(Look) }
-/// Three ways to say "I need you", for Ken to choose from.
+/// Three ways to say "I need you". Ken chose Lantern (24 December 2026).
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[cfg_attr(windows, allow(dead_code))]
 pub enum Look { Ember, Ring, Lantern }

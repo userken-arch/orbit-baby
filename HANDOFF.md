@@ -1,3 +1,51 @@
+# Handoff: Orbit gets its brains (25 December 2026)
+
+Branch `prototype`. Everything below is committed there, and nothing is pushed. The older handoff follows further down.
+
+**The idea (Ken):** the orb is the face, fastagent is the hands, and the brain is your harness (Claude Code, Codex, others) or your own API key.
+
+## Works
+- **Choosing who answers** in the Rust app: the Model button offers "My own key" and each agent found on `PATH`, with a folder. `harness/index.mjs`, `server.mjs`, `app/src/`.
+- **One fastagent for all**, behind `harness/bridge.mjs` and `guard.mjs`: every question reaches the orb, and only one brain acts at a time.
+- **Claude Code** (`harness/claude.mjs`): the whole chain ran with the real Claude Code and the real fastagent in a private browser (`dev/check-claude.mjs`):
+  open, click, read; Don't held on a Send button; Allow sent once.
+- **OpenCode** (`harness/acp.mjs`): live with 2.5.0 and a free model: reply, Allow, Don't, Stop, resume. Not yet with the real fastagent.
+- **Codex** (`harness/codex.mjs`), live on Ken's account (4 short turns, pretend hands): a question before a tool with Allow, Stop, resume.
+  **Still not seen live: a question before a command, and Don't.** In a folder Codex doesn't list as trusted it is read-only: `touch` failed there and Codex didn't ask.
+  The first start took 16 s, the second 2 s.
+- **API-only route on Linux**, with stand-in models only: no real key was tried.
+- **A fresh agent tested it and found 10 problems, all fixed**, most with a test: an agent could read Orbit's secret and press Allow itself; late answers and questions
+  landed in the wrong turn; clicks could still happen after Stop; questions could hide something or go out of date; one odd line from Codex ended the server;
+  agents could be left running. Background tasks are off for Claude Code sessions behind the orb, because nothing on the orb could stop them.
+- Tests: 140 JS, 9 Python, 6 Rust; hidden desktops through `app/tests-linux/run.sh`, now with `brain.py` for choosing and using an agent.
+
+## Not tested
+Gemini, Copilot, Cursor (commands come from their docs); real desktop apps through a harness; KDE, Sway. Windows compiles but still only repeats what is typed.
+
+## Known gaps
+- An agent that may run commands without asking can do whatever a program of yours can, also talk to fastagent's own socket. Orbit's questions don't guard against that.
+- Launching an app through fastagent doesn't ask, and `javascript:` typed in pieces into a browser's address bar, as a desktop app, could get past `guard.mjs`.
+- ACP agents don't say when fastagent fails to start. With OpenCode one Allow covers a whole code snippet, which may call several tools.
+- Claude Code doesn't load the folder's own CLAUDE.md or settings (`trusted` in `claude.mjs`), because those can run commands without asking.
+
+## Decided by Ken, 25 December
+- **Fewer questions** (`hands.asks`, on in `harness/index.mjs`): looking, scrolling, clicking and typing go ahead, and so do pressing keys, switching tabs or windows and
+  media keys (`ASKS_ITSELF` in `claude.mjs`). fastagent still asks before it sends, buys, deletes or types a password, but can miss a button whose label says nothing risky.
+  Opening an address, launching an app, filling in a form and a screenshot are still asked about by the agent.
+
+## Open questions for Ken
+1. By its docs, OpenCode allows almost everything without asking by default, so its commands and file changes may never show on the orb. Leave that as the
+   person has set it (as now), or have Orbit start it so that it asks? Ken questioned the stricter way on 25 December; nothing was changed.
+2. Logins: Anthropic's docs don't let other developers' products offer claude.ai login without approval. How that applies to Orbit is unclear.
+3. API-only choices: the first words decide between doing and answering; a new question stops a running task; a key in the environment wins over a saved one;
+   the browser is expected on port 9222, which strangers won't have. `~/Projects/homelab` should go from `brain.mjs` before release.
+4. Super+O as the shortcut. A clean copy of the history before any push (both repos are public).
+
+## Next step
+One or two more Codex turns for Don't, fastagent's `busy` answer and its own question before attaching a file (now asked twice), a real key, answers on Windows, and installation for strangers.
+
+---
+
 # Handoff: Orbit as fastagent's face (2026-12-23)
 
 Branch `face`, committed locally, nothing pushed. Contract: `~/Projects/fastagent/docs/orbit-contract.md`.

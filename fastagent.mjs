@@ -8,6 +8,7 @@
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NOT_PASSED_ON } from './guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const kind = (p) => { try { const s = statSync(p); return s.isDirectory() ? 'dir' : s.isFile() ? 'file' : null; } catch { return null; } };
@@ -44,4 +45,4 @@ export function findFastagent({ env = process.env, platform = process.platform, 
 // What createMcp needs. Looked up at each start, so installing or building fa needs no restart of Orbit.
 // FASTAGENT_CHAT off: in Claude mode fastagent starts Orbit with it on, and a second `fa mcp` that inherited it
 // would take the chat socket from Claude Code's, leaving the panel talking to itself.
-export const fastagentServer = (cdpBase) => ({ command: findFastagent, env: { CDP_BASE: cdpBase, FASTAGENT_CHAT: '0' } });
+export const fastagentServer = (cdpBase) => ({ command: findFastagent, env: { CDP_BASE: cdpBase, FASTAGENT_CHAT: '0', ...NOT_PASSED_ON } });

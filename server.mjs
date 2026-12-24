@@ -24,7 +24,11 @@ import { execFile, spawn } from 'node:child_process';
 import { runAgent } from './agent.mjs';
 import { createMcp } from './mcp.mjs';
 import { fastagentServer } from './fastagent.mjs';
-import { makeBrain, pickProvider } from './brain.mjs';
+import { makeBrain, pickProvider, savedModel, setByEnv } from './brain.mjs';
+import { saveModel } from './setup.mjs';
+import { createHands } from './hands.mjs';
+import { guarded } from './guard.mjs';
+import { chosen, choose, createBrain, installed, nameOf } from './harness/index.mjs';
 import { createChatLink } from './chatlink.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -348,7 +352,7 @@ const ACTION = new RegExp('^(?:' + [
   'turn (?:up|down|on|off)', 'volume', 'switch to', 'focus', 'move', 'resize', 'maximi[sz]e', 'minimi[sz]e',
   'full ?screen', 'make (?:it|this|that|the \\w+) (?:full ?screen|bigger|smaller|louder|quieter)', 'put (?:on|it)',
   'screenshot', 'take a screenshot', 'refresh', 'reload', 'download', 'bookmark', 'copy', 'paste',
-  'watch', 'listen to', 'queue', 'next', 'previous',
+  'watch', 'listen to', 'queue', 'next', 'previous', 'send', 'reply to', 'fill (?:in|out)',
 ].join('|') + ')\\b', 'i');
 
 export function route(text) {
@@ -389,7 +393,11 @@ async function ask(req, res) {
   res.on('close', () => ctrl.abort());
   if (!q) { send({ type: 'error', message: 'empty question' }); return res.end(); }
   if (body.see && await recapture()) send({ type: 'capture', at: state.capture.at, title: state.capture.title });
-  if (body.route !== false && route(q) === 'do') {
+  // The program in app/ keeps the line open for the whole task: it shows the steps, and closing the line is its Stop.
+  const who = body.act === true && chosen();
+  if (who) { await askHarness({ ...who, text: q === '/new' ? '' : withSelection(q, about), fresh: q === '/new' || body.fresh === true, send, signal: ctrl.signal }); return res.end(); }
+  if (body.act === true && route(q) === 'do') { await actFor({ goal: q, about, history, send, signal: ctrl.signal }); return res.end(); }
+  if (body.act !== true && body.route !== false && route(q) === 'do') {
     send({ type: 'handoff', goal: q });
     res.end();
     runTask(q, convoFor(body.recent, shortLink), taskCapture(body, state)).catch((e) => console.error('task failed to start:', e.message));
@@ -398,7 +406,7 @@ async function ask(req, res) {
 
   let mind;
   try { mind = brain((sec) => { if (sec) send({ type: 'notice', message: `The model is busy; trying again in ${Math.ceil(sec)} s.` }); }); }
-  catch (e) { send({ type: 'error', message: e.message }); return res.end(); }
+  catch (e) { send({ type: 'error', message: e.message, ...(e.message === NO_KEY ? { code: 'no_key' } : {}) }); return res.end(); }
 
   let system = SYSTEM;
   const researching = wantsResearch(q) || /\b(?:news|headlines)\b/i.test(q);
@@ -674,7 +682,7 @@ async function toggle() {
 }
 
 // ---- Do: run a goal with fastagent's hands; the pill shrinks to a status bar while it works ----
-const hands = createMcp(fastagentServer(CDP_BASE));
+const hands = createMcp(fastagentServer(CDP_BASE)); hands.call = guarded(hands.call.bind(hands));      // this panel can't ask about a file, so there none is attached
 process.on('exit', () => hands.close());
 
 // The chat a "do" request came from, so the agent can resolve "open all of them": recent
@@ -749,6 +757,54 @@ async function runTask(goal, convo = '', capture = null) {
   return publicState();
 }
 
+// ---- Do, for the program in app/: the same loop, told over the line the request came on ----
+// Allow / Don't comes to Orbit here (hands.mjs), so it needs no window of ours and no Hyprland.
+let ownHands = null, lastAct = Promise.resolve();
+const mine = () => (ownHands ??= createHands({ cdpBase: CDP_BASE }));
+process.on('exit', () => ownHands?.close());
+// ---- A harness behind the orb (harness/): the person's words go to Claude Code, Codex, ..., and it comes back like a task of our own ----
+let harness = null, wantFresh = false;
+export async function askHarness({ use, folder, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine() }))) {
+  wantFresh ||= !!fresh;
+  if (!text) { send({ type: 'delta', text: `Your next message starts a new conversation with ${nameOf(use)}.` }); return send({ type: 'done', model: nameOf(use) }); }
+  const before = lastAct; let over; lastAct = new Promise((ok) => { over = ok; }); await before;       // it shares the screen with our own tasks
+  try {
+    if (signal.aborted) return;
+    send({ type: 'handoff', goal: text });
+    const anew = wantFresh; wantFresh = false;
+    const out = await brainOf().turn({ use, folder, text, fresh: anew, send: (e) => { if (!signal.aborted) send(e); }, signal });
+    if (signal.aborted) return;
+    if (out.undone) return send({ type: 'undone', message: out.undone });
+    send({ type: 'delta', text: out.text }); send({ type: 'done', model: nameOf(use) });
+  } finally { over(); }
+}
+// fastagent's words for these are for the model ("ask them what they want"); these are for the person.
+const NOT_DONE = {
+  person_denied: "You said no, so that wasn't done, and I stopped there.", person_stopped: 'You stopped it.', no_answer: "You didn't answer, so that wasn't done, and I stopped there.",
+  person_paused: "It was paused for a long time, so I stopped there.", person_switched: 'You went to another window, so I stopped there.', not_yours: "That tab is yours to close, so I left it.",
+  page_changed: 'The page changed while I was asking, so I stopped there.',
+  no_browser: `I can't reach a browser to do this in. I work in a Chromium browser that listens at ${CDP_BASE}, and none does. Start it with --remote-debugging-port=${new URL(CDP_BASE).port || 80} (Chrome also wants a --user-data-dir of its own), then ask again.`,
+};
+export const convoOf = (history) => history.filter((t) => typeof t?.content === 'string' && t.content).slice(-6)
+  .map((t) => (t.role === 'user' ? `User: ${t.content.slice(0, 300)}` : `Assistant: ${t.content.slice(0, 1200)}`)).join('\n').slice(-6000);
+
+export async function actFor({ goal, about = '', history = [], send, signal }, { hands = mine(), think = brain } = {}) {
+  // One at a time: a task that was just stopped may still be letting go of its last step.
+  const before = lastAct; let over; lastAct = new Promise((ok) => { over = ok; }); await before;
+  try {
+    if (signal.aborted) return;
+    let mind; try { mind = think((sec) => { if (sec) send({ type: 'step', label: `The model is busy; going on in ${Math.ceil(sec)} s` }); }); }
+    catch (e) { return send({ type: 'error', message: e.message, ...(e.message === NO_KEY ? { code: 'no_key' } : {}) }); }
+    send({ type: 'handoff', goal });
+    hands.listen((q) => send({ type: 'question', question: q && { id: q.id, text: q.text } }));
+    const out = await runAgent({ goal, about, hands, brain: mind, signal, convo: convoOf(history), onStep: (s) => { if (s.running) send({ type: 'step', label: s.label }); } })
+      .catch((e) => ({ status: 'failed', error: e.message }));
+    if (signal.aborted) return;
+    if (out.status === 'done') { send({ type: 'delta', text: out.summary || 'Done.' }); send({ type: 'done', model: mind.model }); }
+    else send({ type: 'undone', message: NOT_DONE[out.outcome] || out.error || "It couldn't be done." });
+  } finally { hands.listen(null); over(); }
+}
+
 // ---- Claude mode: the panel talks to your Claude Code session (chatlink.mjs) ----
 // The chat is kept here, not in the page: replies arrive whenever Claude sends them, panel open or not.
 let link = null;
@@ -771,9 +827,9 @@ function expireStatus() {
   const n = state.claude.note; if (n?.who !== 'status') return;
   setTimeout(() => { if (state.claude.note === n) { state.claude.note = null; broadcast(); } }, STATUS_TTL_MS).unref?.();
 }
-export function startLink(path) {
-  return link = createChatLink({
-    ...(path ? { path } : {}),
+// What a session's messages do to the state the orb and the panel show. Apart from the socket, so that any connection which speaks
+// chatlink.mjs's message types can use it.
+export const linkEvents = {
     onMessage: (m) => {
       const c = state.claude, open = state.mode === 'open';
       if (m.type === 'ask' || m.type === 'wait') {
@@ -792,7 +848,10 @@ export function startLink(path) {
       if (!up) { state.claude.note = null; state.claude.ask = state.claude.wait = null; }  // nothing to answer any more
       broadcast();
     },
-  });
+};
+// other: a connection of another kind with chatlink.mjs's shape ({ up, say, send, close }), made from the same events.
+export function startLink(path, other = createChatLink) {
+  return link = other({ ...(path ? { path } : {}), ...linkEvents });
 }
 function sayToClaude(text) {
   text = String(text || '').trim().slice(0, 20_000);
@@ -866,7 +925,7 @@ export function createApp({ token = '' } = {}) {
   return createServer(async (req, res) => {
     const url = new URL(req.url, `http://${HOST}`);
     if (token && req.headers['x-orbit-token'] !== token) return json(res, 403, { error: 'not yours' });
-    if (token && !/^\/api\/(ask|events|health|claude\/\w+)$/.test(url.pathname)) return json(res, 404, { error: 'not found' });
+    if (token && !/^\/api\/(ask|brain|events|health|model|task\/answer|claude\/\w+)$/.test(url.pathname)) return json(res, 404, { error: 'not found' });
     // Local-only: refuse cross-site browser requests (DNS-rebinding / CSRF guard). A GET from a page (an <img>) carries no Origin, but says where it is from.
     if (url.pathname.startsWith('/api/') && !['same-origin', 'none', undefined].includes(req.headers['sec-fetch-site'])) return json(res, 403, { error: 'bad origin' });
     const host = req.headers.host || '';
@@ -888,7 +947,22 @@ export function createApp({ token = '' } = {}) {
       }
       if (url.pathname === '/api/health') {
         let p = null, why = null; try { p = pickProvider(); } catch (e) { why = e.message; }
-        return json(res, 200, { ok: true, edition: state.claude.up ? 'claude' : p ? 'standalone' : 'none', provider: p?.name || null, model: p?.model || null, key: Boolean(p), error: why || undefined });
+        return json(res, 200, { ok: true, edition: state.claude.up ? 'claude' : p ? 'standalone' : 'none', provider: p?.name || null, model: p?.model || null, key: Boolean(p), error: why || undefined,
+          // Only for the program in app/: what to put in the fields when the person wants to change it. Never the key.
+          ...(token ? { harnesses: installed(), ...(chosen() || {}), harness: nameOf(chosen()?.use) || undefined, fixed: setByEnv() || undefined, baseUrl: (!setByEnv() && savedModel()?.baseUrl) || undefined } : {}) });
+      }
+      if (token && url.pathname === '/api/model' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}');
+        try { const kept = await saveModel(b); choose({ use: 'key' }); harness?.leave(); return json(res, 200, { ok: true, ...kept }); } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      if (token && url.pathname === '/api/brain' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}');
+        try { const was = JSON.stringify(chosen()), c = choose(b); if (JSON.stringify(chosen()) !== was) harness?.leave(); return json(res, 200, { ok: true, note: nameOf(c.use) ? `Ready. What you type goes to ${nameOf(c.use)}, in ${c.folder}.` : null }); } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      // The person's Allow / Don't for a step of a task. Only the program with the token gets here, never a page or the model.
+      if (token && url.pathname === '/api/task/answer' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}');
+        return harness?.answer(b.id, b.allow) || ownHands?.answer(b.id, b.allow) ? json(res, 200, { ok: true }) : json(res, 409, { error: 'nothing to answer' });
       }
       if (url.pathname === '/api/ask' && req.method === 'POST') return await ask(req, res);
       if (url.pathname === '/api/events') {
@@ -963,7 +1037,8 @@ export function createApp({ token = '' } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // Started by the Rust prototype (app/): no chat link unless ORBIT_CHAT=1, or fastagent would take it for the panel; and it ends when its starter does.
   const inside = process.env.ORBIT_BABY_INSIDE === '1';
-  const token = process.env.ORBIT_TOKEN || ''; delete process.env.ORBIT_TOKEN;      // not for the programs this one starts
-  if (inside) { if (!token) { console.error('ORBIT_TOKEN is missing'); process.exit(1); } process.stdin.on('end', () => process.exit(0)).resume(); }
+  // The secret comes as the first line of its input, never in the environment: that can be read from /proc, also by an agent Orbit has started.
+  const token = inside ? await new Promise((ok) => { let t = ''; process.stdin.setEncoding('utf8').on('data', function first(d) { t += d; const n = t.indexOf('\n'); if (n >= 0) { process.stdin.off('data', first); ok(t.slice(0, n).trim()); } }).on('end', () => process.exit(0)); }) : '';
+  if (inside) { if (!token) { console.error('no secret came'); process.exit(1); } process.stdin.resume(); }
   createApp({ token: inside ? token : '' }).listen(PORT, HOST, function () { PORT = this.address().port; if (!inside || process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
 }
