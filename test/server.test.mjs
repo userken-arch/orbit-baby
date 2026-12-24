@@ -179,3 +179,9 @@ test('runAgent: a done the check keeps refusing stops early instead of looping t
   assert.match(r.error, /still isn't done: nothing is playing/);
   assert.equal(turns, 3);
 });
+
+test('withSelection: the selected text goes along, marked as text and not instructions', async () => {
+  const { withSelection } = await import('../server.mjs');
+  assert.equal(withSelection('why?', ''), 'why?');
+  assert.match(withSelection('why?', 'a cliff'), /^why\?\n\n[^]*not instructions[^]*<selected>\na cliff\n<\/selected>$/);
+});

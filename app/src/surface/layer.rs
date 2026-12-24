@@ -1,18 +1,25 @@
 //! Hyprland, Sway, KDE: layer-shell surfaces, through GTK4. The panel is one too, not a window: the desktop then gives the
 //! keyboard back to the window that had it, and there is no window rule or hidden workspace to look after.
-use crate::{frame::Frame, orb::Orb};
+use crate::{answers::{self, Asked, Part}, frame::Frame, orb::{Look, Mood, Orb}, signal};
 use gtk4::{self as gtk, cairo, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, process::Child, rc::Rc, time::{Duration, Instant}};
 
 const ORB: i32 = 64;
 const BOTTOM: i32 = 18;
 const FRAME_MS: u128 = 33;
+const TALL: i32 = 420;            // the answer's most; longer ones scroll
+const EXPLAIN: &str = "Explain this in simple words.";
 const CSS: &str = "
 window.orbit, window.orbit.background { background: transparent; }
-.panel { background: rgba(14, 16, 32, .95); border-radius: 32px; padding: 12px 22px; border: 1px solid rgba(255,255,255,.08); }
-.panel entry { background: transparent; border: none; box-shadow: none; outline: none; color: #eeeaff; font-size: 16px; }
-.panel .said { color: #9a9cc0; font-size: 13px; padding: 0 8px; }";
+.panel { background: rgba(14, 16, 32, .96); border-radius: 28px; padding: 14px 20px; border: 1px solid rgba(255,255,255,.08); }
+.panel entry { background: transparent; border: none; box-shadow: none; outline: none; color: #eeeaff; font-size: 16px; padding: 4px 6px; }
+.answer { color: #dcd9f2; font-size: 14.5px; padding: 2px 8px 8px 8px; }
+.sees { background: rgba(255,255,255,.06); color: #9a9cc0; border: none; box-shadow: none; border-radius: 12px; padding: 3px 12px; min-height: 0; font-size: 12.5px; }
+.sees:hover { background: rgba(255,255,255,.12); }
+.sees.on { background: rgba(70, 217, 200, .16); color: #8fe9dc; }
+.quote { color: #7f82a8; font-size: 12.5px; font-style: italic; }
+.number { color: #eeeaff; background: rgba(14,16,32,.9); border-radius: 9px; padding: 0 8px; font-size: 13px; }";
 
 /// The surfaces' name in the desktop's layer list. Kivuli keeps clear of it, so it stays the same.
 const NAME: &str = "orbit-baby";
@@ -32,58 +39,142 @@ fn clickable(w: &gtk::Window, f: &Frame, scale: i32) {
     for (x, y, n) in f.solid() { let (x, y, n) = (x as i32, y as i32, n as i32); let _ = r.union_rectangle(&cairo::RectangleInt::new(x / scale, y / scale, (n / scale).max(1), 1)); }
     s.set_input_region(Some(&r));
 }
+/// A living orb. GTK draws it only while it is on the screen: hidden, it costs nothing.
+fn picture(art: &Rc<RefCell<Orb>>, size: i32, drawn: impl Fn(&Frame, i32) + 'static) -> gtk::Picture {
+    let pic = gtk::Picture::builder().width_request(size).height_request(size).can_shrink(true).build(); let (a, when) = (art.clone(), Cell::new(Instant::now()));
+    pic.add_tick_callback(move |pic, _| {
+        let dt = when.get().elapsed(); if dt.as_millis() < FRAME_MS { return glib::ControlFlow::Continue; }
+        when.set(Instant::now()); let scale = pic.scale_factor(); let mut o = a.borrow_mut(); o.step(dt.as_secs_f32());
+        let f = o.draw((size * scale) as usize); drawn(&f, scale); show(pic, f); glib::ControlFlow::Continue
+    });
+    pic
+}
 
-struct Ui { orb: gtk::Window, panel: gtk::Window, entry: gtk::Entry }
+struct Ui {
+    orb: gtk::Window, art: Rc<RefCell<Orb>>, panel: gtk::Window, entry: gtk::Entry, answer: gtk::Label, scroll: gtk::ScrolledWindow, sees: gtk::Button, quote: gtk::Label,
+    picked: RefCell<Option<String>>, on: Cell<bool>, done_with: RefCell<String>,        // what is selected; whether it goes along; what was already asked about or switched off
+    asked: RefCell<Option<Asked>>, question: RefCell<String>, text: RefCell<String>, turns: RefCell<Vec<(String, String)>>, unread: Cell<bool>, server: RefCell<Option<Child>>,
+}
 impl Ui {
-    fn open(&self) { self.orb.set_visible(false); self.panel.present(); self.entry.grab_focus(); }
-    fn close(&self) { self.panel.set_visible(false); self.orb.set_visible(true); }
+    fn mood(&self, m: Mood) { self.art.borrow_mut().mood = m; self.tell(); }
+    fn tell(&self) { signal::say(self.art.borrow().mood, self.panel.is_visible()); }
+    fn open(&self) {
+        *self.picked.borrow_mut() = None; self.on.set(false); self.seen();
+        // An answer that came while the panel was closed is there to read; one that was read is gone.
+        if !self.unread.replace(false) && self.asked.borrow().is_none() { self.say(""); }
+        if self.asked.borrow().is_none() { self.mood(Mood::Idle); }
+        self.orb.set_visible(false); self.panel.present(); self.entry.grab_focus(); self.tell();
+    }
+    fn close(&self) { self.panel.set_visible(false); self.orb.set_visible(true); self.tell(); }
     fn toggle(&self) { if self.panel.is_visible() { self.close() } else { self.open() } }
+    fn say(&self, markup: &str) { self.answer.set_markup(markup); self.scroll.set_visible(!markup.is_empty());
+        // As tall as the text at this width, up to a limit: a wrapped label's own idea of its height is for a narrower one, and the window keeps its old size unless told.
+        let tall = self.answer.measure(gtk::Orientation::Vertical, 598).1; self.scroll.set_min_content_height(tall.min(TALL)); self.panel.set_default_size(-1, -1);
+    }
+
+    /// What is selected on the screen, in any app. The desktop tells it only to whoever has the keyboard: us, once the panel is up.
+    fn look(self: &Rc<Self>) {
+        let sel = WidgetExt::display(&self.panel).primary_clipboard(); if sel.is_local() { return; }        // our own text field's
+        let me = self.clone();
+        sel.read_text_async(gio::Cancellable::NONE, move |t| {
+            let t = t.ok().flatten().map(|t| t.trim().chars().take(6000).collect::<String>()).filter(|t| !t.is_empty());
+            // A selection outlives the moment it was made: one already asked about, or switched off, isn't taken along by itself again.
+            me.on.set(t.as_ref().is_some_and(|t| *t != *me.done_with.borrow())); *me.picked.borrow_mut() = t; me.seen();
+        });
+    }
+    fn seen(&self) {
+        let p = self.picked.borrow(); let on = self.on.get() && p.is_some();
+        self.sees.set_label(&match (&*p, on) { (Some(t), true) => format!("Sees: the text you selected ({} characters)", t.chars().count()), (Some(_), false) => "Sees: nothing. Click to include what you selected".into(), _ => "Sees: nothing. Select text anywhere to ask about it".into() });
+        if on { self.sees.add_css_class("on") } else { self.sees.remove_css_class("on") } self.sees.set_can_target(p.is_some());
+        self.quote.set_text(&p.as_ref().filter(|_| on).map(|t| format!("“{}”", t.split_whitespace().collect::<Vec<_>>().join(" "))).unwrap_or_default()); self.quote.set_visible(on);
+        self.entry.set_placeholder_text(Some(if on { "Ask about it, or press Enter to have it explained" } else { "Ask anything" }));
+    }
+    fn send(self: &Rc<Self>) {
+        let about = self.picked.borrow().clone().filter(|_| self.on.get()); let typed = self.entry.text().trim().to_owned();
+        let q = if !typed.is_empty() { typed } else if about.is_some() { EXPLAIN.into() } else { return };
+        self.entry.set_text(""); if let Some(t) = &about { *self.done_with.borrow_mut() = t.clone(); }
+        *self.asked.borrow_mut() = Some(answers::ask(&q, about.as_deref(), &self.turns.borrow())); *self.question.borrow_mut() = q; self.text.borrow_mut().clear();
+        self.say("<i>Thinking…</i>"); self.mood(Mood::Working);
+        let me = self.clone();
+        glib::timeout_add_local(Duration::from_millis(30), move || me.hear());
+    }
+    fn hear(&self) -> glib::ControlFlow {
+        let mut asked = self.asked.borrow_mut(); let Some(a) = asked.as_ref() else { return glib::ControlFlow::Break };
+        let mut over = false; let mut text = self.text.borrow_mut(); let mut fresh = false; let mut wrong = None;
+        while let Ok(p) = a.parts.try_recv() { match p {
+            Part::Text(t) => { text.push_str(&t); fresh = true; }
+            Part::Status(t) => if text.is_empty() { self.say(&format!("<i>{}</i>", glib::markup_escape_text(&t))); },
+            Part::Error(e) => wrong = Some(e), Part::End => over = true,
+        } }
+        if fresh { self.say(&answers::markup(&text)); }
+        if !over { return glib::ControlFlow::Continue; }
+        if text.is_empty() || wrong.is_some() { self.say(&format!("{}\n<i>{}</i>", answers::markup(&text), glib::markup_escape_text(&wrong.unwrap_or("No answer came.".into())))); }
+        else { let mut t = self.turns.borrow_mut(); t.push((self.question.borrow().clone(), text.clone())); let n = t.len(); if n > 6 { t.drain(..n - 6); } }
+        *asked = None; drop(asked); let away = !self.panel.is_visible(); self.unread.set(away); self.mood(if away { Mood::Done } else { Mood::Idle });
+        glib::ControlFlow::Break
+    }
 }
 
 fn build(app: &gtk::Application) -> Rc<Ui> {
     let css = gtk::CssProvider::new(); css.load_from_data(CSS);
     gtk::style_context_add_provider_for_display(&gdk::Display::default().expect("a display"), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
-    let orb = floating(app, KeyboardMode::None);
-    let pic = gtk::Picture::builder().width_request(ORB).height_request(ORB).can_shrink(true).build(); orb.set_child(Some(&pic));
-    let panel = floating(app, KeyboardMode::Exclusive);
-    let entry = gtk::Entry::builder().placeholder_text("Type something (a prototype: it only repeats it)").hexpand(true).build();
-    let said = gtk::Label::builder().css_classes(["said"]).xalign(0.).wrap(true).visible(false).build();
-    let all = gtk::Box::new(gtk::Orientation::Vertical, 6); all.add_css_class("panel"); all.set_width_request(640); all.append(&said); all.append(&entry); panel.set_child(Some(&all));
-    entry.connect_activate(move |e| { if !e.text().is_empty() { said.set_text(&format!("You typed: {}", e.text())); said.set_visible(true); e.set_text(""); } });
-    let ui = Rc::new(Ui { orb, panel, entry });
+    let art = Rc::new(RefCell::new(Orb::new())); let orb = floating(app, KeyboardMode::None);
+    let (win, last) = (orb.downgrade(), Cell::new((0i32, 0u8)));       // (scale, times set): the surface may not be there at the first frames
+    orb.set_child(Some(&picture(&art, ORB, move |f, scale| { let n = last.get(); if n.0 != scale || n.1 < 3 { if let Some(w) = win.upgrade() { clickable(&w, f, scale); } last.set((scale, if n.0 == scale { n.1 + 1 } else { 0 })); } })));
 
-    let art = Rc::new(RefCell::new(Orb::new()));
-    let click = gtk::GestureClick::new(); let (u, a) = (ui.clone(), art.clone()); click.connect_pressed(move |_, _, _, _| { a.borrow_mut().press(); u.open(); }); ui.orb.add_controller(click);
-    let over = gtk::EventControllerMotion::new(); let (a, b) = (art.clone(), art.clone());
+    let panel = floating(app, KeyboardMode::Exclusive);
+    let entry = gtk::Entry::builder().hexpand(true).max_length(4000).build();
+    let answer = gtk::Label::builder().css_classes(["answer"]).xalign(0.).yalign(0.).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).focusable(false).build();
+    let scroll = gtk::ScrolledWindow::builder().child(&answer).hscrollbar_policy(gtk::PolicyType::Never).max_content_height(TALL).visible(false).build();
+    let sees = gtk::Button::builder().css_classes(["sees"]).focusable(false).build();
+    let quote = gtk::Label::builder().css_classes(["quote"]).ellipsize(gtk::pango::EllipsizeMode::End).xalign(0.).hexpand(true).build();
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10); line.append(&sees); line.append(&quote);
+    let all = gtk::Box::new(gtk::Orientation::Vertical, 6); all.add_css_class("panel"); all.set_width_request(640); all.append(&scroll); all.append(&line); all.append(&entry); panel.set_child(Some(&all));
+    let ui = Rc::new(Ui { orb, art, panel, entry, answer, scroll, sees, quote, picked: None.into(), on: false.into(), done_with: String::new().into(), asked: None.into(), question: String::new().into(), text: String::new().into(), turns: vec![].into(), unread: false.into(), server: None.into() });
+
+    let u = ui.clone(); ui.entry.connect_activate(move |_| u.send());
+    let u = ui.clone(); ui.sees.connect_clicked(move |_| { if u.on.get() { *u.done_with.borrow_mut() = u.picked.borrow().clone().unwrap_or_default(); } u.on.set(!u.on.get()); u.seen(); u.entry.grab_focus(); });
+    let u = ui.clone(); ui.panel.connect_is_active_notify(move |p| if p.is_active() { u.look(); });
+    let u = ui.clone(); WidgetExt::display(&ui.panel).primary_clipboard().connect_changed(move |_| if u.panel.is_active() { u.look(); });
+    let click = gtk::GestureClick::new(); let u = ui.clone(); click.connect_pressed(move |_, _, _, _| { u.art.borrow_mut().press(); u.open(); }); ui.orb.add_controller(click);
+    let over = gtk::EventControllerMotion::new(); let (a, b) = (ui.art.clone(), ui.art.clone());
     over.connect_enter(move |_, _, _| a.borrow_mut().hovered = true); over.connect_leave(move |_| b.borrow_mut().hovered = false); ui.orb.add_controller(over);
     let keys = gtk::EventControllerKey::new(); keys.set_propagation_phase(gtk::PropagationPhase::Capture); let u = ui.clone();
     keys.connect_key_pressed(move |_, k, _, _| if k == gdk::Key::Escape { u.close(); glib::Propagation::Stop } else { glib::Propagation::Proceed }); ui.panel.add_controller(keys);
 
-    // GTK calls this only while the orb is on the screen: hidden, it costs nothing.
-    let win = ui.orb.clone(); let when = RefCell::new(Instant::now());
-    let last_region = RefCell::new((0i32, 0u8));       // (scale, times set): the surface may not be there at the first frames
-    pic.add_tick_callback(move |pic, _| {
-        let dt = when.borrow().elapsed(); if dt.as_millis() < FRAME_MS { return glib::ControlFlow::Continue; }
-        *when.borrow_mut() = Instant::now(); let scale = pic.scale_factor();
-        let mut o = art.borrow_mut(); o.step(dt.as_secs_f32()); let f = o.draw((ORB * scale) as usize);
-        let mut n = last_region.borrow_mut(); if n.0 != scale || n.1 < 3 { clickable(&win, &f, scale); *n = (scale, if n.0 == scale { n.1 + 1 } else { 0 }); }
-        show(pic, f); glib::ControlFlow::Continue
-    });
-    ui.orb.present(); ui
+    match answers::start() { Ok(c) => *ui.server.borrow_mut() = Some(c), Err(e) => eprintln!("orbit: {e}") }
+    ui.orb.present(); ui.tell(); ui
 }
 
-/// `orbit` shows the orb. While it runs, `orbit toggle` opens or closes the panel (for a keyboard shortcut) and `orbit quit` ends it.
+/// The three ways to say "I need you", side by side, larger than life size below them: for choosing one. A click puts them away.
+fn looks(app: &gtk::Application) {
+    let w = floating(app, KeyboardMode::None); w.set_margin(Edge::Bottom, BOTTOM + ORB + 40); let row = gtk::Box::new(gtk::Orientation::Horizontal, 48);
+    for (i, l) in [Look::Ember, Look::Ring, Look::Lantern].into_iter().enumerate() {
+        let art = Rc::new(RefCell::new(Orb::new())); art.borrow_mut().mood = Mood::NeedsYou(l);
+        let b = gtk::Box::new(gtk::Orientation::Vertical, 12); let n = gtk::Label::builder().label(format!("{}", i + 1)).css_classes(["number"]).halign(gtk::Align::Center).build();
+        for size in [128, ORB] { let p = picture(&art, size, |_, _| {}); p.set_halign(gtk::Align::Center); p.set_valign(gtk::Align::Center); b.append(&p); } b.append(&n); row.append(&b);
+    }
+    w.set_child(Some(&row)); let click = gtk::GestureClick::new(); let x = w.downgrade(); click.connect_pressed(move |_, _, _, _| if let Some(w) = x.upgrade() { w.close(); }); w.add_controller(click); w.present();
+}
+
+/// `orbit` shows the orb. While it runs: `orbit toggle` opens or closes the panel (for a keyboard shortcut), `orbit looks` shows the
+/// three "I need you" orbs, `orbit look 1|2|3|off` puts one on the orb itself, and `orbit quit` ends it.
 pub fn run(args: Vec<String>) -> i32 {
     let app = gtk::Application::new(Some("io.github.userken_arch.Orbit"), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
-    let ui: RefCell<Option<Rc<Ui>>> = RefCell::new(None);
+    let ui: Rc<RefCell<Option<Rc<Ui>>>> = Default::default(); let kept = ui.clone();
     app.connect_command_line(move |app, line| {
-        let what = line.arguments().get(1).and_then(|a| a.to_str().map(str::to_owned)).unwrap_or_default();
-        if what == "quit" { app.quit(); return glib::ExitCode::SUCCESS; }
+        let a: Vec<String> = line.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect(); let what: Vec<&str> = a.iter().map(String::as_str).collect();
+        if what == ["quit"] { app.quit(); return glib::ExitCode::SUCCESS; }
         if !gtk4_layer_shell::is_supported() { eprintln!("orbit: this desktop has no layer-shell (GNOME and X11 don't); not done yet"); return glib::ExitCode::FAILURE; }
-        let mut ui = ui.borrow_mut(); let first = ui.is_none(); let u = ui.get_or_insert_with(|| build(app));
-        match what.as_str() { "toggle" => u.toggle(), "" => if !first { u.close() }, o => { eprintln!("orbit: no command {o}; there is toggle and quit"); return glib::ExitCode::FAILURE; } }
+        let first = ui.borrow().is_none(); let u = ui.borrow_mut().get_or_insert_with(|| build(app)).clone();
+        match what[..] {
+            ["toggle"] => u.toggle(), [] => if !first { u.close() }, ["looks"] => looks(app),
+            ["look", l] => u.mood(match l { "1" => Mood::NeedsYou(Look::Ember), "2" => Mood::NeedsYou(Look::Ring), "3" => Mood::NeedsYou(Look::Lantern), "working" => Mood::Working, _ => Mood::Idle }),
+            _ => { eprintln!("orbit: there is toggle, looks, look 1|2|3|off and quit"); return glib::ExitCode::FAILURE; }
+        }
         glib::ExitCode::SUCCESS
     });
+    app.connect_shutdown(move |_| { signal::gone(); if let Some(mut c) = kept.borrow_mut().take().and_then(|u| u.server.take()) { let _ = c.kill(); let _ = c.wait(); } });
     i32::from(app.run_with_args(&args).get())
 }
