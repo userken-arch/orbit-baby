@@ -10,6 +10,15 @@ description = "Prototype: Orbit's orb and panel as one program, for more than on
 gtk4 = "0.11"
 gtk4-layer-shell = "0.9"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading",
+  "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+# Uses the built orbit.exe as a person would, in a Windows VM (tests-windows/run.ps1). Not part of the program.
+[[example]]
+name = "orbit-check"
+path = "tests-windows/check.rs"
+
 [profile.release]
 opt-level = "s"
 strip = true

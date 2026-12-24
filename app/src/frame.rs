@@ -4,6 +4,7 @@ pub struct Frame { pub w: usize, pub h: usize, pub rgba: Vec<u8> }
 impl Frame {
     pub fn new(w: usize, h: usize) -> Frame { Frame { w, h, rgba: vec![0; w * h * 4] } }
     /// Where a click counts: per row, the runs (x, y, length) at least half solid. Everywhere else goes to the window below.
+    #[cfg_attr(windows, allow(dead_code))]      // Windows lets clicks through clear pixels by itself
     pub fn solid(&self) -> Vec<(usize, usize, usize)> {
         let mut runs = vec![];
         for y in 0..self.h {
