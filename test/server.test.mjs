@@ -185,3 +185,17 @@ test('withSelection: the selected text goes along, marked as text and not instru
   assert.equal(withSelection('why?', ''), 'why?');
   assert.match(withSelection('why?', 'a cliff'), /^why\?\n\n[^]*not instructions[^]*<selected>\na cliff\n<\/selected>$/);
 });
+
+test('the server inside the prototype answers only who knows its token, and only what the prototype asks', async () => {
+  const { createApp } = await import('../server.mjs'); const http = await import('node:http');
+  const get = (port, path, headers = {}) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port, path, headers: { host: '127.0.0.1:7474', ...headers } }, (r) => { r.resume(); ok(r.statusCode); }).on('error', no));
+  const up = (o) => new Promise((ok) => { const s = createApp(o).listen(0, '127.0.0.1', () => ok(s)); });
+  const own = await up({ token: 'abc' }), p = own.address().port, mine = { 'x-orbit-token': 'abc' };
+  assert.equal(await get(p, '/api/health'), 403); assert.equal(await get(p, '/api/health', { 'x-orbit-token': 'abd' }), 403); assert.equal(await get(p, '/api/health', mine), 200);
+  for (const no of ['/', '/api/toggle', '/api/start', '/api/capture.jpg']) assert.equal(await get(p, no, mine), 404, no);
+  own.close();
+  // Today's Orbit: a picture on a web page can't open the panel
+  const old = await up(), q = old.address().port;
+  for (const from of ['cross-site', 'same-site']) assert.equal(await get(q, '/api/toggle', { 'sec-fetch-site': from }), 403, from);
+  assert.equal(await get(q, '/api/health', { 'sec-fetch-site': 'same-origin' }), 200); assert.equal(await get(q, '/api/health'), 200); old.close();
+});

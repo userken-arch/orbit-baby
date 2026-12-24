@@ -19,13 +19,16 @@ pub struct Orb { t: f32, energy: f32, swell: f32, pub hovered: bool, pub mood: M
 impl Orb {
     pub fn new() -> Orb { Orb { t: 0., energy: 0.2, swell: 1., hovered: false, mood: Mood::Idle, warm: 0., work: 0., beat: 0. } }
     pub fn step(&mut self, dt: f32) {
-        let dt = dt.min(0.05); let near = |rate: f32| 1. - (-dt * rate).exp();
+        let dt = dt.min(0.1); let near = |rate: f32| 1. - (-dt * rate).exp();
         let asks = matches!(self.mood, Mood::NeedsYou(_)); let busy = self.mood == Mood::Working;
         self.energy += (if busy { 0.7 } else if self.hovered { 0.35 } else { 0.2 } - self.energy) * near(3.);
         self.warm += (asks as u8 as f32 - self.warm) * near(6.); self.work += (busy as u8 as f32 - self.work) * near(4.); self.beat += dt;
         self.swell += (if self.hovered { 1.05 } else { 1. } - self.swell) * near(10.);
         self.t += dt * (0.35 + self.energy * 1.6);
     }
+    /// Nothing is happening: it only drifts, which half as many pictures show as well.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn calm(&self) -> bool { matches!(self.mood, Mood::Idle | Mood::Done) && !self.hovered && (self.swell - 1.).abs() < 0.01 && self.work < 0.01 && self.warm < 0.01 }
     pub fn press(&mut self) { self.swell = 0.92; }
 
     pub fn draw(&self, size: usize) -> Frame {

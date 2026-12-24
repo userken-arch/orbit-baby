@@ -108,7 +108,7 @@ export function makeBrain({ name = 'custom', kind, baseUrl, model, key, onWait =
       if ((r.status === 429 && !today) || r.status >= 500 || /tool_use_failed|failed to call a function/i.test(text)) {
         const hinted = after || Number((text.match(/try again in ([\d.]+)s/i) || [])[1]) || 1 + attempt;
         if (hinted <= 60 && attempt < 5) {
-          if (r.status === 429) onWait(hinted);
+          onWait(hinted);
           await sleep((hinted + 0.3) * 1000, signal);
           continue;
         }

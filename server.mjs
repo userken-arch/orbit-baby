@@ -28,7 +28,7 @@ import { makeBrain, pickProvider } from './brain.mjs';
 import { createChatLink } from './chatlink.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
+let PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';
 const PROFILE = join(homedir(), '.local/share/orbit-baby/profile');
 
@@ -462,7 +462,7 @@ async function ask(req, res) {
     if (left != null && Number(left) < 15) send({ type: 'notice', message: `${left} model requests left today on this key.` });
     send({ type: 'done', model: mind.model, first_token_ms: first, total_ms: Date.now() - t0 });
   } catch (e) {
-    if (!ctrl.signal.aborted) send({ type: 'error', message: e.message });
+    if (!ctrl.signal.aborted) send({ type: 'error', message: e.message === 'terminated' ? 'The connection dropped before the answer was finished.' : e.message });
   }
   res.end();
 }
@@ -824,7 +824,7 @@ async function setHeight(h) {
 // ------------------------------------------------------------------ http
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let b = ''; req.on('data', (d) => { b += d; if (b.length > 200_000) req.destroy(); });
+    let b = ''; req.setEncoding('utf8').on('data', (d) => { b += d; if (b.length > 200_000) req.destroy(); });
     req.on('end', () => resolve(b)); req.on('error', reject);
   });
 }
@@ -861,10 +861,14 @@ const STATIC = {
 
 const json = (res, code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 
-export function createApp() {
+// `token`: the server inside the prototype answers its own program only, and does nothing but answer.
+export function createApp({ token = '' } = {}) {
   return createServer(async (req, res) => {
     const url = new URL(req.url, `http://${HOST}`);
-    // Local-only: refuse cross-site browser requests (DNS-rebinding / CSRF guard).
+    if (token && req.headers['x-orbit-token'] !== token) return json(res, 403, { error: 'not yours' });
+    if (token && !/^\/api\/(ask|events|health|claude\/\w+)$/.test(url.pathname)) return json(res, 404, { error: 'not found' });
+    // Local-only: refuse cross-site browser requests (DNS-rebinding / CSRF guard). A GET from a page (an <img>) carries no Origin, but says where it is from.
+    if (url.pathname.startsWith('/api/') && !['same-origin', 'none', undefined].includes(req.headers['sec-fetch-site'])) return json(res, 403, { error: 'bad origin' });
     const host = req.headers.host || '';
     if (!new RegExp(`^(127\\.0\\.0\\.1|localhost):${PORT}$`).test(host)) return json(res, 403, { error: 'bad host' });
     const origin = req.headers.origin;
@@ -959,6 +963,7 @@ export function createApp() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // Started by the Rust prototype (app/): no chat link unless ORBIT_CHAT=1, or fastagent would take it for the panel; and it ends when its starter does.
   const inside = process.env.ORBIT_BABY_INSIDE === '1';
-  if (inside) process.stdin.on('end', () => process.exit(0)).resume();
-  createApp().listen(PORT, HOST, () => { if (!inside || process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
+  const token = process.env.ORBIT_TOKEN || ''; delete process.env.ORBIT_TOKEN;      // not for the programs this one starts
+  if (inside) { if (!token) { console.error('ORBIT_TOKEN is missing'); process.exit(1); } process.stdin.on('end', () => process.exit(0)).resume(); }
+  createApp({ token: inside ? token : '' }).listen(PORT, HOST, function () { PORT = this.address().port; if (!inside || process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
 }
