@@ -1,7 +1,7 @@
 // The loop with scripted parts: no model, no fastagent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runAgent, describeCall, personSaidNo, mediaFromLook } from '../agent.mjs';
+import { runAgent, describeCall, personSaidNo, mediaFromLook, controlOf } from '../agent.mjs';
 
 const DENIED = `The person did not allow it (clicking "Send": it would send or post something). Don't try another way; ask them what they want.`;
 function parts(calls, tool = () => 'ok') {
@@ -73,4 +73,25 @@ test('describeCall never shows what is typed', () => {
 test('mediaFromLook reads the title and the media lines', () => {
   assert.deepEqual(mediaFromLook('Sauti Sol - Suzanna | https://y\nmedia: video playing at 12s\nmedia: audio paused at 0s\n[1] link "media: x"'),
     [{ title: 'Sauti Sol - Suzanna', paused: false, fullscreen: null }, { title: 'Sauti Sol - Suzanna', paused: true, fullscreen: null }]);
+});
+
+// As the real fastagent wrote them (0.6.0, 2026-12-24).
+test('controlOf: labels with quotes in them, from the browser and from the desktop', () => {
+  assert.deepEqual(controlOf(`[2] button "Say "hi" & 'bye'"`), [2, `Say "hi" & 'bye'`]);
+  assert.deepEqual(controlOf('[4] button "Dismiss (in "Cookies on this site")" (below, scroll down)'), [4, 'Dismiss (in "Cookies on this site")']);
+  assert.deepEqual(controlOf('[7] link "Home" (menu)'), [7, 'Home']);
+  assert.deepEqual(controlOf(`[3] text 'Name' = 'Ann "A" Lee' focused`), [3, 'Name']);
+  assert.deepEqual(controlOf(`[5] push button "Don't save"`), [5, "Don't save"]);
+  assert.deepEqual(controlOf(`[6] check box 'Say "it\\'s"' checked`), [6, `Say "it's"`]);
+  assert.equal(controlOf('text: [1] of 3'), null);
+});
+test('mediaFromLook: a title may have " | " in it', () => {
+  assert.deepEqual(mediaFromLook('Willy Paul | Fanya | https://y.com/w\nmedia: video playing at 3s'), [{ title: 'Willy Paul | Fanya', paused: false, fullscreen: null }]);
+});
+test('a refused done hands the model the page it was judged by, with its numbers', async () => {
+  const PAGE = 'Song | https://m\nmedia: video paused at 0s\n[1] button "Play"';
+  const p = parts([['done', { summary: 'Playing.' }], ['click', { target: 1 }], ['give_up', { reason: 'x' }]], (n) => (n === 'look' ? PAGE : 'clicked [1]'));
+  await run(p, { goal: 'play the song' });
+  assert.match(p.told[0].text, /^NOT DONE: nothing is playing[^]*\[1\] button "Play"/);
+  assert.ok(p.steps.some((s) => s.label === 'Clicking “Play”'));
 });
