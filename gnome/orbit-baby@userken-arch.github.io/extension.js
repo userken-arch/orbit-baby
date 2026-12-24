@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Ken Wafula
 // Floats Orbit's windows. The orb, and the question over it, become docks: always on top, on every workspace, clicked without taking the keyboard. The
 // panel stays a window that takes it; when it closes, GNOME gives the keyboard back to the window before. Nothing else is touched.
 import Meta from 'gi://Meta';

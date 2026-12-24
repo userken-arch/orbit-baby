@@ -1,6 +1,7 @@
 {
   "name": "orbit-baby",
   "private": true,
+  "license": "Apache-2.0",
   "description": "A small orb that is always on your screen, and a panel you type into",
   "engines": { "node": ">=20" },
   "scripts": { "test": "node --test test/" },

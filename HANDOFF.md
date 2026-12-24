@@ -29,6 +29,8 @@ Gemini, Copilot, Cursor (commands come from their docs); real desktop apps throu
 - Claude Code doesn't load the folder's own CLAUDE.md or settings (`trusted` in `claude.mjs`), because those can run commands without asking.
 
 ## Decided by Ken, 25 December
+- **Licence:** Apache 2.0 for Orbit and for fastagent ("Orbit Hands"), GPL 2.0 or later for the GNOME extensions, in the name of Ken Wafula.
+  The Agent SDK is never shipped inside Orbit.
 - **Fewer questions** (`hands.asks`, on in `harness/index.mjs`): looking, scrolling, clicking and typing go ahead, and so do pressing keys, switching tabs or windows and
   media keys (`ASKS_ITSELF` in `claude.mjs`). fastagent still asks before it sends, buys, deletes or types a password, but can miss a button whose label says nothing risky.
   Opening an address, launching an app, filling in a form and a screenshot are still asked about by the agent.

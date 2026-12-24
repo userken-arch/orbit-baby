@@ -126,3 +126,13 @@ an `Origin`, because what it sends arrives in Claude Code as your own words.
 - The first Orbit (`orb.py`, `web/`) is for Linux + Hyprland + Chromium only.
 - Any program running as you can still reach the server and the socket; the checks above stop web pages.
 - Groq's free tier allows so few tokens a minute that a task of more than two or three steps mostly waits.
+
+## Licence
+
+Copyright (c) 2026 Ken Wafula. Orbit is under the Apache License 2.0, see [LICENSE](LICENSE), except for:
+
+- **The GNOME extensions** (`gnome/` and the one for tests in `app/tests-linux/gnome/ext/`): GPL 2.0 or later, see [the licence](gnome/orbit-baby@userken-arch.github.io/LICENSE).
+- **The Inter font** (`web/inter-latin.woff2`): SIL Open Font License 1.1, see [its licence](web/inter-LICENSE.txt).
+- **The Wayland protocol files** in `app/tests-linux/tools/`: under the notices they carry.
+
+The Claude Agent SDK, which Orbit uses to talk to Claude Code, isn't open source and isn't part of Orbit: `npm install` fetches it, under Anthropic's own terms.

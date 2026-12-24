@@ -2,6 +2,7 @@
 name = "orbit"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 description = "Prototype: Orbit's orb and panel as one program, for more than one desktop"
 
 [dependencies]
