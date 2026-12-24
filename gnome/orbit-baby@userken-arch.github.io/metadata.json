@@ -1,0 +1,1 @@
+{ "uuid": "orbit-baby@userken-arch.github.io", "name": "Orbit", "description": "Floats Orbit's orb and panel over your windows. GNOME lets only an extension do that.", "shell-version": ["49", "50", "51"], "url": "https://github.com/userken-arch/orbit-baby" }

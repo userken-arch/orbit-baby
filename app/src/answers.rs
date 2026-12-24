@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::{env, fs, io::{BufRead, BufReader, Read, Write}, net::TcpStream, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{channel, Receiver, Sender}, Arc}, thread, time::Duration};
 
-const PORT: &str = "7475";
+fn port() -> String { env::var("ORBIT_PORT").unwrap_or_else(|_| "7475".into()) }
 pub enum Part { Text(String), Status(String), Error(String), End }
 pub struct Asked { pub parts: Receiver<Part>, stop: Arc<AtomicBool> }
 impl Drop for Asked { fn drop(&mut self) { self.stop.store(true, SeqCst); } }
@@ -12,7 +12,7 @@ impl Drop for Asked { fn drop(&mut self) { self.stop.store(true, SeqCst); } }
 pub fn start() -> Result<Child, String> {
     let file = env::var_os("ORBIT_SERVER").map(PathBuf::from)
         .or_else(|| fs::canonicalize(env::current_exe().ok()?).ok()?.ancestors().map(|d| d.join("server.mjs")).find(|f| f.is_file())).ok_or("server.mjs isn't here, so there is nobody to ask")?;
-    Command::new("node").arg(&file).env("ORBIT_BABY_PORT", PORT).env("ORBIT_BABY_INSIDE", "1").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(|e| format!("can't start node: {e}"))
+    Command::new("node").arg(&file).env("ORBIT_BABY_PORT", port()).env("ORBIT_BABY_INSIDE", "1").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(|e| format!("can't start node: {e}"))
 }
 
 pub fn ask(q: &str, about: Option<&str>, history: &[(String, String)]) -> Asked {
@@ -23,11 +23,11 @@ pub fn ask(q: &str, about: Option<&str>, history: &[(String, String)]) -> Asked 
     Asked { parts, stop }
 }
 fn talk(body: &str, say: &Sender<Part>, stop: &AtomicBool) -> Result<(), String> {
-    let mut c = None;
-    for _ in 0..40 { match TcpStream::connect(format!("127.0.0.1:{PORT}")) { Ok(s) => { c = Some(s); break; } Err(_) => thread::sleep(Duration::from_millis(100)) } }
+    let (mut c, port) = (None, port());
+    for _ in 0..40 { match TcpStream::connect(format!("127.0.0.1:{port}")) { Ok(s) => { c = Some(s); break; } Err(_) => thread::sleep(Duration::from_millis(100)) } }
     let mut c = c.ok_or("Orbit's server didn't start")?; let _ = c.set_read_timeout(Some(Duration::from_millis(300)));
     // HTTP/1.0: the answer comes as it is, not in chunks, and ends when the line closes
-    write!(c, "POST /api/ask HTTP/1.0\r\nHost: 127.0.0.1:{PORT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
+    write!(c, "POST /api/ask HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
     let mut r = BufReader::new(c); let (mut line, mut head) = (vec![], true);
     loop {
         if stop.load(SeqCst) { return Ok(()); }        // dropping the connection stops the model too

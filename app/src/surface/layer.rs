@@ -1,4 +1,5 @@
-//! Hyprland, Sway, KDE: layer-shell surfaces, through GTK4. The panel is one too, not a window: the desktop then gives the
+//! Hyprland, Sway, KDE: layer-shell surfaces, through GTK4. GNOME has no layer-shell: there these are ordinary windows, and
+//! Orbit's GNOME extension (gnome/) finds them by name and floats them. The panel is one too, not a window: the desktop then gives the
 //! keyboard back to the window that had it, and there is no window rule or hidden workspace to look after.
 use crate::{answers::{self, Asked, Part}, frame::Frame, orb::{Look, Mood, Orb}, signal};
 use gtk4::{self as gtk, cairo, gdk, gio, glib, prelude::*};
@@ -23,9 +24,12 @@ window.orbit, window.orbit.background { background: transparent; }
 
 /// The surfaces' name in the desktop's layer list. Kivuli keeps clear of it, so it stays the same.
 const NAME: &str = "orbit-baby";
+const PANEL: &str = "orbit-baby-panel";      // the panel's title on GNOME: the extension lets this one have the keyboard
+fn gnome() -> bool { std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("gnome"))) }
 
 fn floating(app: &gtk::Application, keys: KeyboardMode) -> gtk::Window {
     let w = gtk::Window::builder().application(app).title(NAME).decorated(false).css_classes(["orbit"]).build();
+    if !gtk4_layer_shell::is_supported() { w.set_resizable(false); if keys != KeyboardMode::None { w.set_title(Some(PANEL)); } return w; }
     w.init_layer_shell(); w.set_namespace(Some(NAME)); w.set_layer(Layer::Overlay); w.set_keyboard_mode(keys);
     w.set_exclusive_zone(-1); w.set_anchor(Edge::Bottom, true); w.set_margin(Edge::Bottom, BOTTOM); w
 }
@@ -149,7 +153,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
 
 /// The three ways to say "I need you", side by side, larger than life size below them: for choosing one. A click puts them away.
 fn looks(app: &gtk::Application) {
-    let w = floating(app, KeyboardMode::None); w.set_margin(Edge::Bottom, BOTTOM + ORB + 40); let row = gtk::Box::new(gtk::Orientation::Horizontal, 48);
+    let w = floating(app, KeyboardMode::None); if gtk4_layer_shell::is_supported() { w.set_margin(Edge::Bottom, BOTTOM + ORB + 40); } let row = gtk::Box::new(gtk::Orientation::Horizontal, 48);
     for (i, l) in [Look::Ember, Look::Ring, Look::Lantern].into_iter().enumerate() {
         let art = Rc::new(RefCell::new(Orb::new())); art.borrow_mut().mood = Mood::NeedsYou(l);
         let b = gtk::Box::new(gtk::Orientation::Vertical, 12); let n = gtk::Label::builder().label(format!("{}", i + 1)).css_classes(["number"]).halign(gtk::Align::Center).build();
@@ -166,7 +170,7 @@ pub fn run(args: Vec<String>) -> i32 {
     app.connect_command_line(move |app, line| {
         let a: Vec<String> = line.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect(); let what: Vec<&str> = a.iter().map(String::as_str).collect();
         if what == ["quit"] { app.quit(); return glib::ExitCode::SUCCESS; }
-        if !gtk4_layer_shell::is_supported() { eprintln!("orbit: this desktop has no layer-shell (GNOME and X11 don't); not done yet"); return glib::ExitCode::FAILURE; }
+        if !gtk4_layer_shell::is_supported() && !gnome() { eprintln!("orbit: this desktop has no layer-shell and isn't GNOME; not done yet"); return glib::ExitCode::FAILURE; }
         let first = ui.borrow().is_none(); let u = ui.borrow_mut().get_or_insert_with(|| build(app)).clone();
         match what[..] {
             ["toggle"] => u.toggle(), [] => if !first { u.close() }, ["looks"] => looks(app),
