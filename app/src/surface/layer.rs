@@ -1,7 +1,7 @@
 //! Hyprland, Sway, KDE: layer-shell surfaces, through GTK4. GNOME has no layer-shell: there these are ordinary windows, and
 //! Orbit's GNOME extension (gnome/) finds them by name and floats them. The panel is one too, not a window: the desktop then gives the
 //! keyboard back to the window that had it, and there is no window rule or hidden workspace to look after.
-use crate::{answers::{self, Asked, Part}, frame::Frame, orb::{Look, Mood, Orb}, signal};
+use crate::{answers::{self, Asked, Part, Question}, frame::Frame, orb::{Look, Mood, Orb}, signal};
 use gtk4::{self as gtk, cairo, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::{cell::{Cell, RefCell}, process::Child, rc::Rc, time::{Duration, Instant}};
@@ -20,11 +20,19 @@ window.orbit, window.orbit.background { background: transparent; }
 .sees:hover { background: rgba(255,255,255,.12); }
 .sees.on { background: rgba(70, 217, 200, .16); color: #8fe9dc; }
 .quote { color: #7f82a8; font-size: 12.5px; font-style: italic; }
+.ask-text { color: #fff3dc; font-size: 15px; }
+.ask-who { color: #ffb545; font-size: 12.5px; }
+.panel button.yes, .panel button.no { border: none; box-shadow: none; border-radius: 14px; padding: 6px 20px; font-size: 14px; }
+.panel button.yes { background: #ffad2e; color: #1c1204; }
+.panel button.no { background: rgba(255,255,255,.12); color: #eeeaff; }
+.panel button.early { opacity: .45; }
 .number { color: #eeeaff; background: rgba(14,16,32,.9); border-radius: 9px; padding: 0 8px; font-size: 13px; }";
 
 /// The surfaces' name in the desktop's layer list. Kivuli keeps clear of it, so it stays the same.
 const NAME: &str = "orbit-baby";
 const PANEL: &str = "orbit-baby-panel";      // the panel's title on GNOME: the extension lets this one have the keyboard
+const ASKS: &str = "orbit-baby-question";    // the question's: above the orb, never the keyboard
+const SETTLE: Duration = Duration::from_millis(700);      // a click already on its way when a question appears must not answer it
 fn gnome() -> bool { std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("gnome"))) }
 
 fn floating(app: &gtk::Application, keys: KeyboardMode) -> gtk::Window {
@@ -54,22 +62,54 @@ fn picture(art: &Rc<RefCell<Orb>>, size: i32, drawn: impl Fn(&Frame, i32) + 'sta
     pic
 }
 
+/// A question with its two buttons. There are two of these, one over the orb and one in the panel, always saying the same.
+struct Bubble { all: gtk::Box, text: gtk::Label, who: gtk::Label, yes: gtk::Button, no: gtk::Button, ready: Rc<Cell<bool>>, armed: Rc<Cell<bool>> }
+impl Bubble {
+    fn new() -> Self {
+        let who = gtk::Label::builder().css_classes(["ask-who"]).xalign(0.).build(); let text = gtk::Label::builder().css_classes(["ask-text"]).xalign(0.).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(52).build();
+        // Not reachable by keyboard: Enter or Space meant for something else can't say yes.
+        let b = |t: &str, c: &str| gtk::Button::builder().label(t).css_classes([c]).focusable(false).build(); let (yes, no) = (b("Allow", "yes"), b("Don't", "no"));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8); row.set_halign(gtk::Align::End); row.append(&no); row.append(&yes);
+        let all = gtk::Box::new(gtk::Orientation::Vertical, 8); all.append(&who); all.append(&text); all.append(&row);
+        // Not by making the buttons insensitive: GTK then loses the first click of a pointer that was already resting there. A click counts if its press came when the buttons were ready.
+        let (ready, armed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false))); let (r, a) = (ready.clone(), armed.clone());
+        let press = gtk::GestureClick::new(); press.set_propagation_phase(gtk::PropagationPhase::Capture); press.connect_pressed(move |_, _, _, _| a.set(r.get())); all.add_controller(press);
+        Bubble { all, text, who, yes, no, ready, armed }
+    }
+    fn ready(&self, on: bool) { self.ready.set(on); if !on { self.armed.set(false); } for b in [&self.yes, &self.no] { if on { b.remove_css_class("early") } else { b.add_css_class("early") } } }
+}
+
 struct Ui {
+    asks: gtk::Window, bubbles: [Bubble; 2], needs: RefCell<Option<Question>>, look: Cell<Look>, base: Cell<Mood>,        // what the orb would show if nothing were asked
     orb: gtk::Window, art: Rc<RefCell<Orb>>, panel: gtk::Window, entry: gtk::Entry, answer: gtk::Label, scroll: gtk::ScrolledWindow, sees: gtk::Button, quote: gtk::Label,
     picked: RefCell<Option<String>>, on: Cell<bool>, done_with: RefCell<String>,        // what is selected; whether it goes along; what was already asked about or switched off
     asked: RefCell<Option<Asked>>, question: RefCell<String>, text: RefCell<String>, turns: RefCell<Vec<(String, String)>>, unread: Cell<bool>, server: RefCell<Option<Child>>,
 }
 impl Ui {
-    fn mood(&self, m: Mood) { self.art.borrow_mut().mood = m; self.tell(); }
+    fn mood(&self, m: Mood) { self.base.set(m); self.art.borrow_mut().mood = if self.needs.borrow().is_some() { Mood::NeedsYou(self.look.get()) } else { m }; self.tell(); }
+    /// A question came, changed or went. It shows over the orb, or in the panel while that is open; it never opens anything itself.
+    fn needed(self: &Rc<Self>, q: Option<Question>) {
+        for b in &self.bubbles { b.ready(false); b.who.set_text("Claude Code is asking"); b.text.set_text(q.as_ref().map_or("", |q| &q.text)); b.all.set_visible(q.is_some()); }
+        *self.needs.borrow_mut() = q.clone(); self.mood(self.base.get()); self.place();
+        if let Some(q) = q { let me = self.clone(); glib::timeout_add_local_once(SETTLE, move || if me.needs.borrow().as_ref() == Some(&q) { for b in &me.bubbles { b.ready(true); } }); }
+    }
+    fn place(&self) { self.asks.set_default_size(-1, -1); self.asks.set_visible(self.needs.borrow().is_some() && !self.panel.is_visible()); self.panel.set_default_size(-1, -1); }
+    fn decide(self: &Rc<Self>, allow: bool) {
+        let Some(q) = self.needs.borrow().clone() else { return }; for b in &self.bubbles { b.ready(false); }
+        let (sent, me) = (answers::answer(q.id.clone(), allow), self.clone());
+        glib::timeout_add_local(Duration::from_millis(30), move || { let ok = match sent.try_recv() { Ok(ok) => ok, Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue, Err(_) => false };
+            // Sent: the server says there is no question any more, and the bubble goes. Not sent: it stays, and says so.
+            if !ok && me.needs.borrow().as_ref() == Some(&q) { for b in &me.bubbles { b.who.set_text("That didn't get through. Try again"); b.ready(true); } } glib::ControlFlow::Break });
+    }
     fn tell(&self) { signal::say(self.art.borrow().mood, self.panel.is_visible()); }
     fn open(&self) {
         *self.picked.borrow_mut() = None; self.on.set(false); self.seen();
         // An answer that came while the panel was closed is there to read; one that was read is gone.
         if !self.unread.replace(false) && self.asked.borrow().is_none() { self.say(""); }
         if self.asked.borrow().is_none() { self.mood(Mood::Idle); }
-        self.orb.set_visible(false); self.panel.present(); self.entry.grab_focus(); self.tell();
+        self.orb.set_visible(false); self.panel.present(); self.entry.grab_focus_without_selecting(); self.place(); self.tell();
     }
-    fn close(&self) { self.panel.set_visible(false); self.orb.set_visible(true); self.tell(); }
+    fn close(&self) { self.panel.set_visible(false); self.orb.set_visible(true); self.place(); self.tell(); }
     fn toggle(&self) { if self.panel.is_visible() { self.close() } else { self.open() } }
     fn say(&self, markup: &str) { self.answer.set_markup(markup); self.scroll.set_visible(!markup.is_empty());
         // As tall as the text at this width, up to a limit: a wrapped label's own idea of its height is for a narrower one, and the window keeps its old size unless told.
@@ -134,13 +174,16 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let sees = gtk::Button::builder().css_classes(["sees"]).focusable(false).build();
     let quote = gtk::Label::builder().css_classes(["quote"]).ellipsize(gtk::pango::EllipsizeMode::End).xalign(0.).hexpand(true).build();
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10); line.append(&sees); line.append(&quote);
-    let all = gtk::Box::new(gtk::Orientation::Vertical, 6); all.add_css_class("panel"); all.set_width_request(640); all.append(&scroll); all.append(&line); all.append(&entry); panel.set_child(Some(&all));
-    let ui = Rc::new(Ui { orb, art, panel, entry, answer, scroll, sees, quote, picked: None.into(), on: false.into(), done_with: String::new().into(), asked: None.into(), question: String::new().into(), text: String::new().into(), turns: vec![].into(), unread: false.into(), server: None.into() });
+    let all = gtk::Box::new(gtk::Orientation::Vertical, 6); all.add_css_class("panel"); all.set_width_request(640); let bubbles = [Bubble::new(), Bubble::new()]; all.append(&bubbles[1].all); all.append(&scroll); all.append(&line); all.append(&entry); panel.set_child(Some(&all));
+    let asks = floating(app, KeyboardMode::None); if gtk4_layer_shell::is_supported() { asks.set_margin(Edge::Bottom, BOTTOM + ORB + 12); } else { asks.set_title(Some(ASKS)); }
+    let shell = gtk::Box::new(gtk::Orientation::Vertical, 0); shell.add_css_class("panel"); shell.append(&bubbles[0].all); asks.set_child(Some(&shell)); for b in &bubbles { b.all.set_visible(false); }
+    let ui = Rc::new(Ui { asks, bubbles, needs: None.into(), look: Look::Ring.into(), base: Mood::Idle.into(), orb, art, panel, entry, answer, scroll, sees, quote, picked: None.into(), on: false.into(), done_with: String::new().into(), asked: None.into(), question: String::new().into(), text: String::new().into(), turns: vec![].into(), unread: false.into(), server: None.into() });
 
     let u = ui.clone(); ui.entry.connect_activate(move |_| u.send());
-    let u = ui.clone(); ui.sees.connect_clicked(move |_| { if u.on.get() { *u.done_with.borrow_mut() = u.picked.borrow().clone().unwrap_or_default(); } u.on.set(!u.on.get()); u.seen(); u.entry.grab_focus(); });
+    let u = ui.clone(); ui.sees.connect_clicked(move |_| { if u.on.get() { *u.done_with.borrow_mut() = u.picked.borrow().clone().unwrap_or_default(); } u.on.set(!u.on.get()); u.seen(); u.entry.grab_focus_without_selecting(); });
     let u = ui.clone(); ui.panel.connect_is_active_notify(move |p| if p.is_active() { u.look(); });
     let u = ui.clone(); WidgetExt::display(&ui.panel).primary_clipboard().connect_changed(move |_| if u.panel.is_active() { u.look(); });
+    for b in &ui.bubbles { let u = ui.clone(); let a = b.armed.clone(); b.yes.connect_clicked(move |_| if a.replace(false) { u.decide(true) }); let u = ui.clone(); let a = b.armed.clone(); b.no.connect_clicked(move |_| if a.replace(false) { u.decide(false) }); }
     let click = gtk::GestureClick::new(); let u = ui.clone(); click.connect_pressed(move |_, _, _, _| { u.art.borrow_mut().press(); u.open(); }); ui.orb.add_controller(click);
     let over = gtk::EventControllerMotion::new(); let (a, b) = (ui.art.clone(), ui.art.clone());
     over.connect_enter(move |_, _, _| a.borrow_mut().hovered = true); over.connect_leave(move |_| b.borrow_mut().hovered = false); ui.orb.add_controller(over);
@@ -148,6 +191,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     keys.connect_key_pressed(move |_, k, _, _| if k == gdk::Key::Escape { u.close(); glib::Propagation::Stop } else { glib::Propagation::Proceed }); ui.panel.add_controller(keys);
 
     match answers::start() { Ok(c) => *ui.server.borrow_mut() = Some(c), Err(e) => eprintln!("orbit: {e}") }
+    if std::env::var("ORBIT_CHAT").is_ok_and(|v| v == "1") {
+        let (hear, u) = (answers::questions(), ui.clone()); glib::timeout_add_local(Duration::from_millis(100), move || { while let Ok(q) = hear.try_recv() { u.needed(q); } glib::ControlFlow::Continue });
+    }
     ui.orb.present(); ui.tell(); ui
 }
 
@@ -174,7 +220,7 @@ pub fn run(args: Vec<String>) -> i32 {
         let first = ui.borrow().is_none(); let u = ui.borrow_mut().get_or_insert_with(|| build(app)).clone();
         match what[..] {
             ["toggle"] => u.toggle(), [] => if !first { u.close() }, ["looks"] => looks(app),
-            ["look", l] => u.mood(match l { "1" => Mood::NeedsYou(Look::Ember), "2" => Mood::NeedsYou(Look::Ring), "3" => Mood::NeedsYou(Look::Lantern), "working" => Mood::Working, _ => Mood::Idle }),
+            ["look", l] => u.mood(match l { "1" => { u.look.set(Look::Ember); Mood::NeedsYou(Look::Ember) } "3" => { u.look.set(Look::Lantern); Mood::NeedsYou(Look::Lantern) } "2" => { u.look.set(Look::Ring); Mood::NeedsYou(Look::Ring) } "working" => Mood::Working, _ => Mood::Idle }),
             _ => { eprintln!("orbit: there is toggle, looks, look 1|2|3|off and quit"); return glib::ExitCode::FAILURE; }
         }
         glib::ExitCode::SUCCESS

@@ -777,7 +777,7 @@ export function startLink(path) {
     onMessage: (m) => {
       const c = state.claude, open = state.mode === 'open';
       if (m.type === 'ask' || m.type === 'wait') {
-        c[m.type] = { id: m.id, text: String(m.text).slice(0, 400) };
+        c[m.type] = { id: m.id, text: String(m.text).slice(0, 400) + (String(m.text).length > 400 ? '… (cut short: there is more)' : '') };
         c.note = open ? null : { who: m.type, text: c[m.type].text, id: m.id };
       } else if (m.type === 'ask_closed' || m.type === 'wait_closed') {
         const k = m.type === 'ask_closed' ? 'ask' : 'wait';
@@ -957,8 +957,8 @@ export function createApp() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  // Started by the Rust prototype (app/): no chat link, or fastagent would take it for the panel; and it ends when its starter does.
+  // Started by the Rust prototype (app/): no chat link unless ORBIT_CHAT=1, or fastagent would take it for the panel; and it ends when its starter does.
   const inside = process.env.ORBIT_BABY_INSIDE === '1';
   if (inside) process.stdin.on('end', () => process.exit(0)).resume();
-  createApp().listen(PORT, HOST, () => { if (!inside) startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
+  createApp().listen(PORT, HOST, () => { if (!inside || process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
 }

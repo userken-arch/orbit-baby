@@ -48,6 +48,40 @@ fn talk(body: &str, say: &Sender<Part>, stop: &AtomicBool) -> Result<(), String>
     }
 }
 
+/// Claude Code's question to the person, through fastagent's chat link: `None` when nothing is asked (any more).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Question { pub id: Value, pub text: String }
+/// Follows the server's events for as long as the program runs. Only changes are sent; a lost line means nothing is asked.
+pub fn questions() -> Receiver<Option<Question>> {
+    let (say, hear) = channel();
+    thread::spawn(move || { let mut last = None; loop {
+        if let Ok(mut c) = TcpStream::connect(format!("127.0.0.1:{}", port())) {
+            if write!(c, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n\r\n", port()).is_ok() {
+                for l in BufReader::new(c).lines() {
+                    let Ok(l) = l else { break }; let Some(q) = l.strip_prefix("data: ").map(question) else { continue };
+                    if q != last { last = q.clone(); if say.send(q).is_err() { return; } }
+                }
+            }
+        }
+        if last.take().is_some() && say.send(None).is_err() { return; }
+        thread::sleep(Duration::from_secs(1));
+    } });
+    hear
+}
+fn question(state: &str) -> Option<Question> {
+    let v: Value = serde_json::from_str(state).ok()?; let a = &v["claude"]["ask"]; Some(Question { id: a.get("id")?.clone(), text: a["text"].as_str()?.to_owned() })
+}
+/// The person's own yes or no. Says whether it got there: a no that is lost must not look like one that was given.
+pub fn answer(id: Value, allow: bool) -> Receiver<bool> {
+    let (say, hear) = channel(); let body = json!({ "id": id, "allow": allow }).to_string();
+    thread::spawn(move || { let sent = || -> std::io::Result<bool> {
+        let mut c = TcpStream::connect(format!("127.0.0.1:{}", port()))?; c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write!(c, "POST /api/claude/answer HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", port(), body.len())?;
+        let mut l = String::new(); BufReader::new(c).read_line(&mut l)?; Ok(l.contains(" 200 "))
+    }; let _ = say.send(sent().unwrap_or(false)); });
+    hear
+}
+
 /// The little Markdown an answer uses, as Pango markup: **bold**, `code`, "- " lists and headings. Everything else is plain text.
 pub fn markup(t: &str) -> String {
     let safe = t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"); let mut out = vec![]; let mut code = false;
@@ -79,7 +113,11 @@ fn slanted(t: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::markup;
+    use super::{markup, question};
+    #[test] fn a_question_is_read_from_the_state_and_nothing_else_is_one() {
+        let q = question(r#"{"claude":{"ask":{"id":7,"text":"Send it?"}}}"#).unwrap(); assert_eq!((q.id.as_i64(), q.text.as_str()), (Some(7), "Send it?"));
+        for no in [r#"{"claude":{"ask":null}}"#, r#"{"claude":{"ask":{"text":"no id"}}}"#, r#"{"claude":{"ask":{"id":1}}}"#, "{", ""] { assert_eq!(question(no), None, "{no}"); }
+    }
     #[test] fn markdown_becomes_safe_markup_even_half_arrived() {
         assert_eq!(markup("**A** <b> & `x`"), "<b>A</b> &lt;b&gt; &amp; <tt>x</tt>");
         assert_eq!(markup("- one\n# Two"), "  •  one\n<b>Two</b>");
