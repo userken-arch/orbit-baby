@@ -27,7 +27,7 @@ import { fastagentServer } from './fastagent.mjs';
 import { makeBrain, pickProvider, savedModel, setByEnv } from './brain.mjs';
 import { saveModel } from './setup.mjs';
 import { createHands } from './hands.mjs';
-import { guarded } from './guard.mjs';
+import { askingFirst, guarded } from './guard.mjs';
 import { chosen, choose, createBrain, installed, nameOf } from './harness/index.mjs';
 import { createChatLink } from './chatlink.mjs';
 
@@ -345,24 +345,31 @@ export function thinkStripper() {
 
 // ------------------------------------------------------------------ router: answer, or act?
 // One input box. Requests that start with an action verb go to fastagent; everything else is answered.
-const REQUEST = /^(?:(?:hey|ok|okay|yo)[,\s]+)?(?:orbit[,:]?\s+)?((?:(?:can|could|would|will) you|please|pls|plz|go ahead and|i want you to|i need you to|help me)\s+)*/i;
-const ACTION = new RegExp('^(?:' + [
-  'open', 'close', 'play', 'pause', 'resume', 'stop', 'skip', 'replay', 'mute', 'unmute', 'launch', 'start', 'quit', 'exit',
-  'search(?: for)?', 'google', 'look up', 'go to', 'go back', 'navigate', 'visit', 'type', 'click', 'press', 'scroll',
-  'turn (?:up|down|on|off)', 'volume', 'switch to', 'focus', 'move', 'resize', 'maximi[sz]e', 'minimi[sz]e',
-  'full ?screen', 'make (?:it|this|that|the \\w+) (?:full ?screen|bigger|smaller|louder|quieter)', 'put (?:on|it)',
-  'screenshot', 'take a screenshot', 'refresh', 'reload', 'download', 'bookmark', 'copy', 'paste',
-  'watch', 'listen to', 'queue', 'next', 'previous', 'send', 'reply to', 'fill (?:in|out)',
-].join('|') + ')\\b', 'i');
+// When in doubt it is answered: an answer does nothing on the person's screen.
+const HELLO = /^(?:(?:hey|hi|hello|yo|ok|okay|now|then|so|and|alright)\b[,\s]*)*(?:orbit\b[,:]?\s*)?/i;
+const REQUEST = /^(?:(?:(?:can|could|would|will) (?:you|u)|please|pls|plz|kindly|go ahead and|i want (?:you )?to|i wanna|i need you to|i'd like (?:you )?to|help me|let's|now|just|also)\b[,\s]*)*/i;
+const words = (...w) => new RegExp(`^(?:${w.join('|')})`, 'i');
+// Words that start an instruction and hardly anything else.
+const DO = words('(?:pull up|bring up|switch my|open(?! plan\\b)|launch|play|unpause|replay|unmute|click|scroll|go to|go back|navigate|switch to|maximi[sz]e|minimi[sz]e|full ?screen|refresh|reload|bookmark|paste)\\b',
+  '(?:search(?: for)?|google(?! (?:ceo|founder|headquarters|pixel)\\b)|look up)\\b(?!\')', 'take (?:a screenshot|me to)\\b', '(?:log|sign) (?:in|into|out)\\b', 'book (?:a|an|me|the)\\b',
+  'turn (?:up|down|on|off|it|the|my|this|that)\\b', 'make (?:it|this|that|the \\w+) (?:full ?screen|bigger|smaller|louder|quieter)\\b', 'put (?:on\\b|it\\b|.+ on$)',
+  'send\\b(?! me\\b)', 'reply to\\b', 'fill (?:in|out)\\b', 'press (?:the|this|that|enter|escape|esc|tab|space|ctrl|alt|shift|f\\d)', 'message \\w+ (?:that|to say|saying)\\b',
+  'write .+ (?:in|into) the .*(?:box|field|bar)\\b', 'show me (?:my|the) (?:g?mail|e-?mails?|inbox|calendar|messages|downloads)\\b', 'find .+ on (?:google|youtube|amazon|jumia|ebay|booking|github)\\b');
+// Words that also start names of things ("stop words", "next election", "type 2"): they need something to work on.
+const THING = '(?:this|that|these|those|the|my|it|all|a new|current|next|previous|last|first|second|gmail|youtube|spotify|firefox|chrome|chromium|files|terminal|settings|github|whatsapp|[\\w-]+\\.(?:com|org|net|io|dev|co)\\b)';
+const DO_WITH = words(`(?:close|stop|start|resume|quit|exit|skip|copy|download|focus|move|resize|mute|queue|visit|watch|delete|listen to)(?: ${THING}\\b|[.!]*$)`,
+  '(?:pause)\\b(?! \\w+ (?:meaning|vs)\\b)', 'volume (?:up|down|to|\\d)', 'type (?:["\'“]|.+ (?:in|into) (?:the|this|that|my|a|an) )', '(?:next|previous)(?: (?:song|video|track|one|page|tab|slide))?[.!]*$', 'screenshot(?: (?:this|the|my)\\b|[.!]*$)');
+const TALK = /\b(?:meaning|means?|vs\.?|versus|symptoms|syntax|explained)\b|[,:]\s*(?:what|which|how|why)\b/i;
 
 export function route(text) {
-  const q = String(text).trim();
-  const m = q.match(REQUEST);
-  const asked = Boolean(m && m[1]);                 // "can you …", "please …"
-  const rest = q.slice(m ? m[0].length : 0);
-  if (ACTION.test(rest)) return 'do';
+  const q = String(text).trim().replace(HELLO, '');
+  const request = q.match(REQUEST)[0];
+  const rest = q.slice(request.length).replace(HELLO, '');
+  const asked = /\b(?:you|u|please|pls|plz|kindly|want|wanna|need|like)\b/i.test(request);                 // "can you …", "please …"
+  if (/\bhelp me\b/i.test(request) && /^(?:type|write|reply|send|draft)\b/i.test(rest)) return 'ask';      // help with words, not the doing of it
   if (!asked && /\?\s*$/.test(q)) return 'ask';
-  return 'ask';
+  if (TALK.test(rest) && !/^(?:search|google|look up|find)\b/i.test(rest)) return 'ask';
+  return DO.test(rest) || DO_WITH.test(rest) ? 'do' : 'ask';
 }
 
 // ------------------------------------------------------------------ ask (NDJSON stream)
@@ -797,7 +804,7 @@ export async function actFor({ goal, about = '', history = [], send, signal }, {
     catch (e) { return send({ type: 'error', message: e.message, ...(e.message === NO_KEY ? { code: 'no_key' } : {}) }); }
     send({ type: 'handoff', goal });
     hands.listen((q) => send({ type: 'question', question: q && { id: q.id, text: q.text } }));
-    const out = await runAgent({ goal, about, hands, brain: mind, signal, convo: convoOf(history), onStep: (s) => { if (s.running) send({ type: 'step', label: s.label }); } })
+    const out = await runAgent({ goal, about, hands: askingFirst(hands), brain: mind, signal, convo: convoOf(history), onStep: (s) => { if (s.running) send({ type: 'step', label: s.label }); } })
       .catch((e) => ({ status: 'failed', error: e.message }));
     if (signal.aborted) return;
     if (out.status === 'done') { send({ type: 'delta', text: out.summary || 'Done.' }); send({ type: 'done', model: mind.model }); }
@@ -883,8 +890,8 @@ async function setHeight(h) {
 // ------------------------------------------------------------------ http
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let b = ''; req.setEncoding('utf8').on('data', (d) => { b += d; if (b.length > 200_000) req.destroy(); });
-    req.on('end', () => resolve(b)); req.on('error', reject);
+    let b = '', done = false; req.setEncoding('utf8').on('data', (d) => { if (done) return; b += d; if (b.length > 200_000) { done = true; b = ''; reject(Object.assign(new Error('request body too large'), { status: 413 })); } });
+    req.on('end', () => { if (!done) { done = true; resolve(b); } }); req.on('error', (e) => { if (!done) { done = true; reject(e); } });
   });
 }
 
@@ -1028,7 +1035,7 @@ export function createApp({ token = '' } = {}) {
       }
       json(res, 404, { error: 'not found' });
     } catch (e) {
-      if (!res.headersSent) json(res, 500, { error: e.message });
+      if (!res.headersSent) json(res, e.status || 500, { error: e.message });
       else res.end();
     }
   });

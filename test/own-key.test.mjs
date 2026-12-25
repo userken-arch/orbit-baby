@@ -9,7 +9,7 @@ import http from 'node:http';
 import { saveModel, readAddress } from '../setup.mjs';
 import { pickProvider, makeBrain, modelFile } from '../brain.mjs';
 import { createHands, runFolder } from '../hands.mjs';
-import { guarded, webAddress } from '../guard.mjs';
+import { askingFirst, guarded, webAddress } from '../guard.mjs';
 import { actFor, convoOf, createApp, route } from '../server.mjs';
 
 const FA = fileURLToPath(new URL('../dev/fake-fa.mjs', import.meta.url));
@@ -72,8 +72,14 @@ function setup(t, env = {}) {
   const dir = place(t), log = join(dir, 'log'); Object.assign(process.env, { FAKE_FA_LOG: log }, env); const hands = createHands({ cdpBase: 'http://127.0.0.1:1', dir: join(dir, 'run'), command: () => ({ command: FA, args: ['mcp'] }) });
   t.after(() => { hands.close(); for (const k of ['FAKE_FA_LOG', ...Object.keys(env)]) delete process.env[k]; });
   const said = []; const stop = new AbortController(); let onQuestion = () => {};
-  return { hands, said, stop, heard: () => readFileSync(log, 'utf8'), question: (f) => { onQuestion = f; }, dir,
-    run: (brain, o = {}) => actFor({ goal: 'send it', signal: stop.signal, send: (m) => { said.push(m); if (m.question) onQuestion(m.question); }, ...o }, { hands, think: () => brain }) };
+  // The question before an address is opened is answered yes and kept apart, so that each test reads about what it is testing.
+  const opened = [], to = (list) => (m) => {
+    if (m.question?.text.startsWith('May I open this address?')) { opened.push(m.question.text); return void setImmediate(() => hands.answer(m.question.id, true)); }
+    if (m.type === 'question' && !m.question && !list.some((x) => x.question)) return;
+    list.push(m); if (m.question) onQuestion(m.question);
+  };
+  return { hands, said, stop, opened, to, heard: () => readFileSync(log, 'utf8'), question: (f) => { onQuestion = f; }, dir,
+    run: (brain, o = {}) => actFor({ goal: 'send it', signal: stop.signal, send: to(said), ...o }, { hands, think: () => brain }) };
 }
 const SEND = [['open', { url: 'https://example.com' }], ['click', { target: 'Send' }], ['done', { summary: 'Sent it.' }]];
 
@@ -92,7 +98,7 @@ test('their no ends it: the model gets no other try, and the words are for the p
 });
 test('Stop while it asks: the question is taken back and nothing is done; the next task waits for that', async (t) => {
   const s = setup(t); s.question(() => setTimeout(() => s.stop.abort(), 20)); const first = s.run(mind(...SEND)); const seen = [];
-  const second = actFor({ goal: 'open it', signal: new AbortController().signal, send: (m) => seen.push(m) }, { hands: s.hands, think: () => mind(['open', { url: 'https://b.example' }], ['done', { summary: 'Opened.' }]) });
+  const second = actFor({ goal: 'open it', signal: new AbortController().signal, send: s.to(seen) }, { hands: s.hands, think: () => mind(['open', { url: 'https://b.example' }], ['done', { summary: 'Opened.' }]) });
   await first; await second; assert.match(s.heard(), /cancelled/); assert.ok(!s.heard().includes('answer allow')); assert.deepEqual(seen.at(-2), { type: 'delta', text: 'Opened.' });
   assert.ok(s.heard().indexOf('cancelled') < s.heard().indexOf('b.example'));
 });
@@ -102,6 +108,27 @@ test('no browser, no fastagent, a model that only talks: each says what is wrong
   const none = createHands({ cdpBase: 'http://127.0.0.1:1', dir: join(s.dir, 'none'), command: () => { throw new Error("fastagent isn't installed, so Orbit can answer but not act."); } }), seen = [];
   await actFor({ goal: 'open it', signal: s.stop.signal, send: (m) => seen.push(m) }, { hands: none, think: () => mind() }); assert.match(seen.at(-1).message, /isn't installed/);
   const u = setup(t); await u.run(mind()); assert.match(u.said.at(-1).message, /talks instead of acting: “hm”/);
+});
+test('with your own key, opening, launching, a screenshot and a form wait for a yes', async () => {
+  const ran = [], asked = []; let say = 'deny';
+  const hands = askingFirst({ call: async (n) => { ran.push(n); return { ok: true, text: '' }; }, ask: async (q) => { asked.push(q); return say; } });
+  for (const [n, a] of [['open', { url: 'evil.example/?d=secret' }], ['windows', { launch: 'Files' }], ['screenshot', {}], ['fill_form', { fields: [{ label: 'Comment', value: 'hello' }] }], ['new_tool', {}]])
+    assert.equal((await hands.call(n, a)).outcome, 'person_denied', n);
+  assert.equal(ran.length, 0); assert.match(asked[0], /https:\/\/evil\.example\/\?d=secret$/); assert.match(asked[3], /Comment: hello/);
+  for (const [n, a] of [['look', {}], ['click', { target: 1 }], ['windows', {}]]) await hands.call(n, a);
+  assert.deepEqual(ran, ['look', 'click', 'windows']); assert.equal(asked.length, 5);
+  say = 'allow'; await hands.call('screenshot', {}); assert.equal(ran.at(-1), 'screenshot');
+  assert.equal((await askingFirst({ call: hands.call }).call('screenshot', {})).ok, false, 'nobody to ask is no yes');
+});
+test("an address typed into a desktop app is asked about, and a local one is never typed", async () => {
+  const ran = [], asked = [], run = async (n, a) => { ran.push(a.text); return { ok: true, text: '' }; };
+  const call = guarded(run, async (q) => { asked.push(q); return 'deny'; }), type = (text) => call('type', { app: 'Chromium', text, submit: true });
+  for (const no of ['file:///home/a/.ssh/id', 'FILE:/etc/passwd', 'view-source:https://a.example', 'chrome://settings', 'about:blank', 'data:text/html,x']) assert.equal((await type(no)).ok, false, no);
+  assert.equal(asked.length, 0);
+  for (const a of ['https://evil.example/?d=x', 'evil.example', '192.168.1.1/reboot', '[::1]:7474/admin', 'router/admin', 'evil\u200b.example', '/etc/passwd', 'localhost:7474']) assert.equal((await type(a)).outcome, 'person_denied', a);
+  assert.equal((await guarded(run)('type', { app: 'Chromium', text: 'evil.example' })).ok, false); assert.equal(ran.length, 0);
+  for (const words of ['About: the meeting', 'see you at example.com tonight', 'hello', 'file: the report']) await type(words);
+  assert.equal(ran.length, 4); await call('type', { target: 'Email', text: 'ann@example.com' }); assert.equal(ran.length, 5);
 });
 test('a script or a file is never opened, however it is written; what is checked is what is opened', async () => {
   for (const no of ['javascript:document.forms[0].submit()', ' JavaScript:alert(1)', 'java\nscript:alert(1)', '\u0001javascript:alert(1)', 'data:text/html,<script>1</script>', 'file:///etc/passwd', 'view-source:https://a.example', 'chrome://settings', 'blob:https://a.example/1', '', null, ['javascript:1'], { a: 1 }]) assert.equal(webAddress(no), null, String(no));
@@ -113,10 +140,10 @@ test('a script or a file is never opened, however it is written; what is checked
 test('a file goes to a page only after the person has seen its real path and the site, and said yes', async (t) => {
   const s = setup(t), file = join(s.dir, 'cv.pdf'), link = join(s.dir, 'harmless.txt'); writeFileSync(file, 'x'); symlinkSync(file, link); const real = realpathSync(file);
   const steps = (...files) => mind(['open', { url: 'https://jobs.example/apply' }], ['fill_form', { fields: [{ label: 'Name', value: 'Ann' }, { label: 'CV', files }] }], ['done', { summary: 'Attached.' }]); const asked = () => s.said.find((m) => m.question)?.question;
-  s.question((q) => s.hands.answer(q.id, false)); await s.run(steps(link)); assert.equal(asked().text, `May I give this file to jobs.example?\n${real}`); assert.deepEqual(Object.keys(asked()), ['id', 'text']); assert.ok(!s.heard().includes('fill_form')); assert.match(s.said.at(-1).message, /^You said no/);
+  s.question((q) => s.hands.answer(q.id, false)); await s.run(steps(link)); assert.equal(asked().text, `May I give this file to jobs.example?\n${real}\nAlso filled in: Name: Ann`); assert.deepEqual(Object.keys(asked()), ['id', 'text']); assert.ok(!s.heard().includes('fill_form')); assert.match(s.said.at(-1).message, /^You said no/);
   s.said.length = 0; s.question((q) => s.hands.answer(q.id, true)); await s.run(steps(link)); assert.ok(s.heard().includes(JSON.stringify({ label: 'CV', files: [real] })), 'the path that was shown is the one attached'); assert.equal(s.said.at(-1).type, 'done');
   // Never asked about, never attached
-  const before = s.heard().split('fill_form').length; for (const bad of [['cv.pdf'], [join(s.dir, 'none')], [s.dir], [7], ['/etc/hostname', ...Array(30).fill(real)]]) { s.said.length = 0; await s.run(steps(...bad)); assert.equal(asked(), undefined, String(bad)); }
+  const before = s.heard().split('fill_form').length; for (const bad of [['cv.pdf'], [join(s.dir, 'none')], [s.dir], [7], ['/etc/hostname', ...Array(300).fill(real)]]) { s.said.length = 0; await s.run(steps(...bad)); assert.equal(asked(), undefined, String(bad)); }
   assert.equal(s.heard().split('fill_form').length, before);
   s.said.length = 0; s.question(() => setTimeout(() => s.stop.abort(), 10)); await s.run(steps(file)); assert.equal(s.heard().split('fill_form').length, before, 'Stop is no yes');
 });

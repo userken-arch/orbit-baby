@@ -258,7 +258,9 @@ impl Ui {
 
     /// What is selected on the screen, in any app. Hyprland, KDE and Sway tell it when asked; GNOME once the panel has the keyboard.
     fn look(self: &Rc<Self>) {
-        let sel = WidgetExt::display(&self.panel).primary_clipboard(); if sel.is_local() { return self.own(); }
+        let sel = WidgetExt::display(&self.panel).primary_clipboard();
+        // "Local" is also what GTK says before it has heard of any selection, as on KDE until a window of ours has had the keyboard.
+        if sel.is_local() && sel.content().is_some() { return self.own(); }
         if !gtk4_layer_shell::is_supported() { if self.panel.is_active() { self.wait(); self.read(); } return; }
         self.wait(); let (hear, me) = (selection::primary(), self.clone());
         glib::timeout_add_local(Duration::from_millis(5), move || { match hear.try_recv() {

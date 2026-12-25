@@ -37,6 +37,7 @@ export function createHands({ cdpBase, dir = runFolder(), command = findFastagen
     for (const end = Date.now() + linkMs; !link.up && Date.now() < end;) await new Promise((r) => setTimeout(r, 15));
   }
   return {
+    ask,
     async connect() {
       const c = await mcp.connect(); if (asks) await join_();
       return { ...c, tools: c.tools.filter((t) => !FOR_CLAUDE.has(t.name)), instructions: c.instructions.replace(ABOUT_PANEL, '') };

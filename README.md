@@ -113,6 +113,8 @@ an `Origin`, because what it sends arrives in Claude Code as your own words.
 
 `cd app && cargo build --release && target/release/orbit`: the orb and the panel as one program, on Hyprland, Sway, KDE and GNOME (with `gnome/`).
 
+**KDE Plasma:** nothing extra to install for the orb and the panel. For a shortcut: System Settings → Keyboard → Shortcuts → Add New → Command, enter the full path of `orbit` followed by `toggle`, and give it a key. Checked on KWin 6.8 without the rest of Plasma (`app/tests-linux/run.sh kde`); clicking and typing in other apps on KDE is not checked.
+
 - **The key:** without one the panel asks for it: Anthropic, OpenRouter, Groq, or any OpenAI-compatible server by address and model, also a local
   one without a key. It is kept in `~/.config/orbit-baby/model.json`, readable only by you; **Model** in the panel or `orbit setup` changes it. The variables above win over it.
 - **Doing:** a request that starts with something to do ("open…", "send…") folds the panel into the orb, which shows each step with **Stop**, fastagent's

@@ -73,6 +73,27 @@ test('route: actions go to fastagent, questions get answers', async () => {
   for (const q of asking) assert.equal(route(q), 'ask', q);
 });
 
+// What a review found (25 December): questions that started acting, and requests that were only answered.
+test('route: names of things are not instructions, and ordinary requests are', async () => {
+  const { route } = await import('../server.mjs');
+  const asking = `Open source licences: which one should I pick?|open relationship meaning|Start-up costs for a small bakery?|start date of ramadan 2027|Play on words, what does it mean?|stop words in NLP, what are they|Volume of a sphere formula|volume of a cylinder with radius 3 and height 5?|Next.js or Remix, which is better?|next election in Kenya?|next public holiday in kenya when|previous president of Kenya?|Google CEO name|Google's share price today?|Focus group meaning|Move semantics in Rust, explain|Copy constructor vs assignment in C++|Type 2 diabetes symptoms|type errors in typescript how do i fix|Press freedom in Kenya|Click fraud: how does it work?|Download speed is slow, why?|Close friend is ignoring me, what do I do|send me a short poem about rain|watch battery sizes list|exit interview questions|quit smoking tips|Screenshot shortcut on Windows?|resume tips for a first job|Resume or CV, which one for Kenya?|stop snoring how|help me type a polite email to my landlord|please help me reply to this message: are you free on friday|Queue vs stack|visit visa requirements for uk|skip lists explained|Mute swan facts|delete vs truncate in sql|how do i close a tab with the keyboard|what does play it by ear mean|is it safe to turn off my pc at the plug|why wont this page open|open plan kitchen ideas|google pixel 9 camera specs`;
+  const doing = `open youtube|i want to watch the news on youtube|could you please close this tab|turn the volume down|turn it down a bit|put some music on|book a table for two at 7|find the cheapest flight to Mombasa on Google Flights|write "hello" in the search box|show me my gmail|take me to gmail|kindly open my email|hi, open youtube|hey orbit open youtube|now play the next one|then click the second link|delete this email|message Amina that I am late|log in to github|Orbit, pause the music|yo play wizkid|ok open the first one|can u open gmail|close gmail|next song|pause|volume up|type "hello" in the box|screenshot|pull up my mail|switch my tab over to gmail`;
+  for (const q of asking.split('|')) assert.equal(route(q), 'ask', q);
+  for (const q of doing.split('|')) assert.equal(route(q), 'do', q);
+});
+test('playing is checked only when asked for, and nothing is done again after a send', async () => {
+  const { checkDone, runAgent } = await import('../agent.mjs');
+  const page = { ok: true, text: 'Inbox | https://mail.example.com/\n[1] button "Send"' }, look = { call: async () => page };
+  for (const g of ['send the song lyrics to Amina', 'search for a music teacher in Nairobi', 'open my watch list on imdb', 'download the video of the meeting', 'open the video settings in Zoom', 'send the video link to Amina', 'put on your jacket', 'resume writing my essay']) assert.deepEqual(await checkDone(g, look), {}, g);
+  for (const g of ['play burna boy', 'open youtube and play sauti sol', 'can you play some music', 'i want to watch the news', 'go to youtube and put some music on', 'watch the match', 'start playing burna boy', 'hit play']) assert.ok((await checkDone(g, look)).problem, g);
+  // "play x and send it": the check can't pass, but the send has gone, so the task ends and doesn't go round again.
+  let sends = 0, turn = 0; const steps = [['click', { target: 'Send' }], ['done', { summary: 'Sent.' }], ['click', { target: 'Send' }]];
+  const hands = { connect: async () => ({ tools: [{ name: 'click' }], instructions: '' }), call: async (n) => { if (n === 'click') sends++; return page; } };
+  const brain = { converse: () => ({ usage: {}, say() {}, results() {}, next: async () => ({ calls: [{ id: `${turn}`, name: steps[turn][0], args: steps[turn++][1] }] }) }) };
+  const out = await runAgent({ goal: 'play the song and send it', hands, brain, signal: new AbortController().signal, onStep() {} });
+  assert.equal(sends, 1); assert.equal(out.status, 'done'); assert.match(out.summary, /couldn't confirm/);
+});
+
 test('describeCall writes status lines from the call', async () => {
   const { describeCall } = await import('../agent.mjs');
   const el = new Map([[16, 'Willy Paul & JZyNo - KUU KUU (Official Lyric Video)']]);

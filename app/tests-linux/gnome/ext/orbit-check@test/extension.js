@@ -55,9 +55,12 @@ export default class Check extends Extension {
     // A task, with the stand-in fastagent
     const fa = () => text(`${D}/fa.log`), L = () => Q(); await until(() => !Q(), 3000); await ms(300);
     const task = async (t) => { run(APP, 'toggle'); await until(() => focus()?.get_title() === 'orbit-baby-panel'); await ms(400); await type(t); await key(Clutter.KEY_Return); };
-    await task('open example.com and send it'); check('a task: the panel makes way, the first window has the keyboard', await until(() => fa().includes('open ') && focus() === first && !win('orbit-baby-panel') && state().includes('working')) !== null, `${state()} ${focus()?.get_title()}`); await ms(300); await shot('10-step'); check('the step stands over the orb', !!L(), L() && rect(L()));
+    // With one's own key, Orbit asks before it opens an address; fastagent then asks before Send.
+    const yes = async () => { await until(() => state().includes('needs-you'), 6000); await ms(1000); if (L()) await click(...at(L(), 60, 34)); };
+    await task('open example.com and send it'); check('a task: the panel makes way, the first window has the keyboard', await until(() => state().includes('needs-you') && focus() === first && !win('orbit-baby-panel')) !== null && !fa().includes('open {'), `${state()} ${focus()?.get_title()}`);
+    await yes(); check('yes, and the address is opened', await until(() => fa().includes('open ') && state().includes('working')) !== null, state()); await ms(300); await shot('10-step'); check('the step stands over the orb', !!L(), L() && rect(L()));
     check('its question too', await until(() => state().includes('needs-you'), 6000) !== null, state()); await ms(1000); await shot('11-task-asks'); if (L()) await click(...at(L(), 60, 34)); check('Allow, and it is done', await until(() => state().includes('"done"')) !== null && fa().includes('answer allow'), fa().split('\n').slice(-4).join(' / ')); await ms(300); await shot('12-done');
-    await task('open it again'); await until(() => fa().split('answer allow')[1]?.includes('open ')); await ms(300); if (L()) await click(...at(L(), 50, Math.round(L().get_frame_rect().height / 2))); check('Stop: idle, the step taken back', await until(() => state().includes('"idle"') && fa().includes('cancelled')) !== null, state()); await ms(300);
+    await task('open it again'); await yes(); await until(() => fa().split('answer allow')[1]?.includes('open ')); await ms(300); if (L()) await click(...at(L(), 50, Math.round(L().get_frame_rect().height / 2))); check('Stop: idle, the step taken back', await until(() => state().includes('"idle"') && fa().includes('cancelled')) !== null, state()); await ms(300);
     first.maximize(); await ms(500); await shot('5-over-maximized'); run(APP, 'quit'); check('quit', await until(() => !win('orbit-baby')) !== null);
   }
 }

@@ -6,9 +6,12 @@ import { randomUUID } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
-import { seen } from './words.mjs';
+import { MAX_ASK, seen, startOnly } from './words.mjs';
+import { desktop } from './desktop.mjs';
 
-const MAX_ASK = 4000, HANDS = 'fastagent';
+const HANDS = 'fastagent';
+const WRITES = /^(Edit|MultiEdit|Write|NotebookEdit)$/;
+export const TOO_LONG = 'That is too long to show the person whole, so it was not run. Do it in smaller steps that can each be read.';
 const NO_SDK = 'Orbit needs the Claude Agent SDK to talk to Claude Code, and it isn\'t installed. In Orbit\'s folder, run: npm install';
 const NO_CLAUDE = 'Claude Code isn\'t installed, or Orbit can\'t find it. Install it from claude.com/claude-code, then try again.';
 const NO_LOGIN = 'Claude Code isn\'t signed in. Open a terminal, run claude, and type /login. Then try again.';
@@ -24,7 +27,6 @@ export function findClaude({ env = process.env, platform = process.platform, hom
 // Orbit's own key and settings are not Claude Code's business, and neither is a Claude Code session that Orbit was started from.
 export const cleanEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ORBIT_|FASTAGENT_|CLAUDECODE$|CLAUDE_CODE_(ENTRYPOINT|SESSION|SSE_PORT|CHILD))/.test(k)));
 
-const cut = (t, n) => (t.length > n ? `${t.slice(0, n)}… (cut short: there is more)` : t);
 const line = (t, n = 80) => { const s = seen(t).replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 
 // Steps that only look or move, and those for which fastagent asks the person itself when they send, post, buy, delete or type a password.
@@ -45,11 +47,16 @@ export function doing(tool, input = {}) {
 }
 // The real thing, with everything it was given.
 const outside = (p, cwd) => { if (!p || !cwd) return false; const r = relative(cwd, p); return r === '..' || /^\.\.[\\/]/.test(r) || isAbsolute(r); };
+// null: too long to be shown whole, and not a change to a file.
 export function question(tool, input = {}, { blockedPath, cwd } = {}) {
   const { command, description, ...rest } = input;
-  const more = Object.keys(rest).length ? `\n${JSON.stringify(rest, null, 1)}` : '';
-  const what = tool === 'Bash' && typeof command === 'string' ? `Run this command?\n${command}${more}` : `Use ${hand(tool) ? `the screen (${hand(tool)})` : tool}?\n${JSON.stringify(input, null, 1)}`;
-  return cut(seen(what + (outside(blockedPath, cwd) ? `\nOutside the folder it works in: ${blockedPath}` : '')), MAX_ASK);
+  const bash = tool === 'Bash' && typeof command === 'string';
+  const head = [bash ? 'Run this command?' : `Use ${hand(tool) ? `the screen (${hand(tool)})` : tool}?`,
+    outside(blockedPath, cwd) && `Outside the folder it works in: ${blockedPath}`].filter(Boolean).join('\n');      // warnings first
+  const body = bash ? `${command}${Object.keys(rest).length ? `\n${JSON.stringify(rest, null, 1)}` : ''}` : JSON.stringify(input, null, 1);
+  const all = seen(`${head}\n${body}`);
+  if (all.length <= MAX_ASK) return all;
+  return WRITES.test(tool) ? startOnly(seen([head, input.file_path || input.notebook_path].filter(Boolean).join('\n')), seen(body)) : null;
 }
 
 // trusted: also load the folder's own settings and CLAUDE.md. They can hold hooks, which run without asking, so it is for folders the person trusts.
@@ -75,12 +82,15 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   async function* words() { for (;;) { while (inbox.length) yield inbox.shift(); if (closed) return; await new Promise((r) => { wake = r; }); } }
 
   function canUseTool(tool, input, { signal, blockedPath } = {}) {
-    if (closed || stopping || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });
+    if (closed || stopping || !busy || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });   // no turn of ours is running: nothing is allowed
     if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    const text = question(tool, input, { blockedPath, cwd });
+    if (text === null) { onMessage({ type: 'progress', text: `Claude asked to use ${line(hand(tool) || tool)} with more than can be shown whole, so the answer was no.` }); return Promise.resolve({ behavior: 'deny', message: TOO_LONG }); }
+    let frozen = input; try { frozen = structuredClone(input); } catch { try { frozen = JSON.parse(JSON.stringify(input)); } catch {} }   // what is allowed is what was shown, even if the caller mutates its object
     return new Promise((ok) => {
       const key = randomUUID();
       const gone = () => settle(key, false);
-      asks.set(key, { text: question(tool, input, { blockedPath, cwd }), answer: (allow) => { signal?.removeEventListener('abort', gone); ok(allow === true ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: DENIED }); } });
+      asks.set(key, { text, answer: (allow) => { signal?.removeEventListener('abort', gone); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: DENIED }); } });
       signal?.addEventListener('abort', gone, { once: true });
       next();
     });
@@ -124,11 +134,13 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     let sdk; try { sdk = await load(); } catch (e) { log(`sdk: ${e.code || e.name}`); throw new Error(NO_SDK); }
     if (!claude) throw new Error(NO_CLAUDE);
     if (closed) return;
+    const here = desktop(env);
     q = sdk.query({ prompt: words(), options: {
       cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
       permissionMode: 'default', permissionPrompts: 'host',
       settingSources: trusted ? ['user', 'project', 'local'] : ['user'],
-      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint ? { append: here.hint } : {}) },
+      allowedTools: here.allow,
       disallowedTools: ['AskUserQuestion'],        // the orb has Allow / Don't only; Claude asks in its answer instead
       ...(hands ? { mcpServers: { [HANDS]: { type: 'stdio', command: hands.command, args: hands.args || [], env: hands.env || {} } } } : {}),
       stderr: () => log('claude wrote to stderr'),

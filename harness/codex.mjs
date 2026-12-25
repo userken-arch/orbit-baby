@@ -13,9 +13,10 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { asksItself } from './claude.mjs';
-import { seen } from './words.mjs';
+import { MAX_ASK, seen, startOnly } from './words.mjs';
 
-const MAX_ASK = 4000, POSIX = process.platform !== 'win32';
+const POSIX = process.platform !== 'win32';
+const MAX_LINE = 64_000_000;   // one JSON line: an unterminated one is dropped (and the session ended) past this, never retained without bound
 const SIGN_IN = "Codex isn't signed in, or its sign-in has run out. Run `codex login` in a terminal, then try again.";
 const INSTALL = "Codex isn't installed, or isn't on Orbit's PATH. Install it (developers.openai.com/codex), run `codex login`, then try again.";
 // Codex gives an MCP server only a few of our variables. The hands need these to find the screen; only names go, no values.
@@ -23,9 +24,10 @@ const SCREEN = ['WAYLAND_DISPLAY', 'DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', '
 const HANDS = 'fastagent', HANDS_WAIT_S = 11 * 60;         // longer than fastagent's longest wait for the person (as in mcp.mjs)
 
 // ------------------------------------------------------------------ words for the person
-const cut = (t, n) => (t.length > n ? `${t.slice(0, n)}… (cut short: ${t.length - n} more characters)` : t);
 const line = (t, n = 80) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
-const question = (...parts) => cut(seen(parts.filter(Boolean).join('\n\n')), MAX_ASK);
+const words = (...parts) => seen(parts.filter(Boolean).join('\n\n'));
+// null when it is too long to be shown whole.
+const question = (...parts) => { const all = words(...parts); return all.length > MAX_ASK ? null : all; };
 const says = (reason) => reason && `Codex says: ${reason}`;
 // "/usr/bin/zsh -lc 'npm test'" → "npm test". For the passing status only; a question shows the command as it is.
 const inner = (c) => String(c).replace(/^\S*sh -l?c (['"]?)([^]*)\1$/, '$2');
@@ -67,7 +69,7 @@ export function readAsk(method, p, item, { cwd, hands } = {}) {
     if (!changes.length) return { ...answers, text: null, why: 'to change files' };
     const did = (c) => `${DID[c.kind?.type] || 'Change'} ${c.path}${c.kind?.move_path ? `, and move it to ${c.kind.move_path}` : ''}`;
     // Every file first, then what changes in them: a long first change must not hide the other files.
-    return { ...answers, text: question(changes.length > 1 ? 'Let Codex change these files?' : 'Let Codex change this file?', changes.map(did).join('\n'), says(p.reason), changes.map((c) => c.diff).filter(Boolean).join('\n\n')) };
+    return { ...answers, text: startOnly(words(changes.length > 1 ? 'Let Codex change these files?' : 'Let Codex change this file?', changes.map(did).join('\n'), says(p.reason)), words(changes.map((c) => c.diff).filter(Boolean).join('\n\n'))) };
   }
   if (method === 'item/permissions/requestApproval') {
     const { network, fileSystem: files } = p.permissions || {}, none = { permissions: {}, scope: 'turn' };
@@ -127,17 +129,19 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
       log(`codex: refused ${method}`); write({ id: rpc, error: { code: -32601, message: 'not supported by this client' } });
       return /requestApproval$/.test(method) ? tell('progress', "Codex asked for something Orbit doesn't know, so the answer was no.") : undefined;
     }
-    if (turn?.stopping) return write({ id: rpc, result: a.stop });
+    if (!turn || turn.stopping) return write({ id: rpc, result: a.stop });   // a question with no live turn is a no
     if (a.twice) return write({ id: rpc, result: a.yes });
-    if (!a.text) { write({ id: rpc, result: a.no }); return tell('progress', `Codex asked ${a.why}. Orbit can't show you what exactly, so the answer was no.`); }
-    asks.push({ ...a, rpc, method, p, id: `codex-${randomUUID()}` }); next();
+    if (!a.text) { write({ id: rpc, result: a.no }); return tell('progress', a.text === null && a.why ? `Codex asked ${a.why}. Orbit can't show you what exactly, so the answer was no.` : 'Codex asked for more than can be shown whole, so the answer was no.'); }
+    asks.push({ ...a, rpc, method, p, id: `codex-${randomUUID()}`, snap: snapOf(method, p, items.get(`${p.threadId} ${p.itemId}`)) }); next();
   }
 
+  const snapOf = (method, p, item) => { try { return JSON.stringify([method, p, item]); } catch { return ''; } };   // the whole ask, not only the part that fits on screen
   // What a question is about has changed while it was open: it is asked anew, so that the person allows what they have read.
   function again(k) {
     for (const a of asks.filter((x) => `${x.p.threadId} ${x.p.itemId}` === k)) {
-      const now = readAsk(a.method, a.p, items.get(k), { cwd, hands }); if (now?.text === a.text) continue;
-      const at = asks.indexOf(a); settle(a); if (now?.text) asks.splice(at, 0, { ...a, ...now, id: `codex-${randomUUID()}` }); else write({ id: a.rpc, result: a.no }); next();
+      const now = readAsk(a.method, a.p, items.get(k), { cwd, hands }), snap = snapOf(a.method, a.p, items.get(k));
+      if (now?.text === a.text && snap === a.snap) continue;
+      const at = asks.indexOf(a); settle(a); if (now?.text) asks.splice(at, 0, { ...a, ...now, snap, id: `codex-${randomUUID()}` }); else write({ id: a.rpc, result: a.no }); next();
     }
   }
 
@@ -196,7 +200,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     } else if (method === 'error' && p.willRetry && !t.stopping) tell('status', "Codex's connection is having trouble; it is trying again");
     else if (method === 'turn/completed' && (!t.id || p.turn.id === t.id)) {
       const how = p.turn.status, last = t.held;
-      if (how === 'completed') return finish(t, last || 'Codex finished without saying anything.');
+      if (how === 'completed') return finish(t, t.stopping ? `Stopped.${t.lost ? ' What you typed last did not reach Codex.' : ''}` : last || 'Codex finished without saying anything.');
       lay(t);
       finish(t, how === 'interrupted' ? `${t.stopping ? 'Stopped.' : 'Codex was interrupted before it finished.'}${t.lost ? ' What you typed last did not reach Codex.' : ''}` : trouble(p.turn.error));
     }
@@ -212,7 +216,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   const atExit = () => kill('SIGTERM');
   // The one way out, for close(), a failed start and a Codex that dies. `why`: words for the person, or nothing.
   function end(why) {
-    if (ended) return; ended = true;
+    if (ended) return; ended = true; process.off('exit', atExit);
     const t = turn; up = false; later = [];
     if (t) finish(t, why || 'The session was closed.'); else settleAll();
     for (const w of waiting.values()) w.reject(new Error('closed')); waiting.clear();
@@ -249,9 +253,10 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     proc = spawn(command, args, { cwd, env: Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('ORBIT_'))), stdio: ['pipe', 'pipe', 'pipe'], detached: POSIX, windowsHide: true });
     let buf = '';
     proc.stdout.setEncoding('utf8').on('data', (d) => {
-      buf += d; let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const l = buf.slice(0, nl); buf = buf.slice(nl + 1);
+      if (ended) { buf = ''; return; }              // dead session: its output is dropped, never retained
+      const lines = d.split('\n'); lines[0] = buf + lines[0]; buf = lines.pop();
+      if (buf.length > MAX_LINE || lines.some((l) => l.length > MAX_LINE)) { buf = ''; return end('Codex sent something too large to read, so I closed it.'); }
+      for (const l of lines) {
         let m; try { m = JSON.parse(l); } catch { continue; }
         if (ended || !m || typeof m !== 'object') continue;
         // A line in a shape we don't know must not take Orbit's server down; a question in one is a no.

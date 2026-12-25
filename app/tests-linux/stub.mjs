@@ -11,4 +11,4 @@ createServer((q, r) => { let b = ''; q.on('data', (d) => b += d).on('end', async
   const f = `${process.argv[2]}/answer.txt`, own = existsSync(f) ? readFileSync(f, 'utf8') : ''; const a = own || (t.includes('<selected>') ? '**A cliff** means you get *no shares* until you have stayed a full year.\n\n- Leave at 11 months: nothing\n- Reach 1 year: the first quarter lands at once\n- After that: a little more each month' : `You asked: ${t.slice(0, 80)}. ` + "This is a slower answer. ".repeat(10));
   r.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const w of a.split(/(?<= )/)) { r.write(`data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`); await new Promise((x) => setTimeout(x, 25)); }
-  r.end('data: [DONE]\n\n'); }); }).listen(7476, '127.0.0.1');
+  r.end('data: [DONE]\n\n'); }); }).listen(Number(process.env.STUB_PORT || 7476), '127.0.0.1');

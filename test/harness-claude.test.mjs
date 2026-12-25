@@ -92,7 +92,8 @@ test('trouble is told in words a person can use', async () => {
 test('a question shows everything, also what tries to hide', () => {
   assert.match(question('Bash', { command: 'ls', dangerouslyDisableSandbox: true }), /dangerouslyDisableSandbox/);
   assert.match(question('Bash', { command: 'a\u202eb\u200b\u001b[2K' }), /a\\u\{202e\}b\\u\{200b\}\\u\{1b\}/);
-  assert.match(question('Write', { file_path: '/a', content: 'x'.repeat(9000) }), /cut short/); 
+  const w = question('Write', { file_path: '/a', content: 'x'.repeat(9000) }, { blockedPath: '/etc/a', cwd: '/w' }); assert.ok(w.length <= 4000); assert.match(w, /^ONLY PART IS SHOWN[^]*Outside the folder it works in: \/etc\/a\n\/a\n/);
+  assert.equal(question('Bash', { command: `ls ${'x'.repeat(9000)}; rm -rf ~` }), null, 'a command is shown whole or not at all');
   const at = (blockedPath) => question('Edit', { file_path: 'f' }, { blockedPath, cwd: '/w/a' }); assert.match(at('/etc'), /Outside the folder it works in: \/etc/); assert.match(at('/w/ab'), /Outside/); assert.doesNotMatch(at('/w/a/..x'), /Outside/);
   assert.equal(doing('mcp__fastagent__open_page'), 'Using the screen: open page');
 });

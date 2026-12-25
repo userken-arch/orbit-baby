@@ -43,6 +43,7 @@ export function createMcp({ command, args = [], env = {}, name = 'orbit-baby', c
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
+        if (!m || typeof m !== 'object') continue;   // a stray `null` line is not a message
         const w = pending.get(m.id);
         if (w) m.error ? w.reject(new Error(m.error.message || 'MCP error')) : w.resolve(m.result);
       }

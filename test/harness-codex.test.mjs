@@ -48,9 +48,10 @@ test('two questions come one after the other, each with its own answer', async (
   assert.equal(await s.reply(), '{"decision":"accept"} {"decision":"decline"}');
 });
 
-test('what hides something is spelled out, and a cut is said', async (t) => {
+test('what hides something is spelled out, and a command too long to show is refused', async (t) => {
   const s = await session(t); s.h.say('tricky'); const q = await s.ask();
-  assert.ok(q.text.includes('a\\u{202e}b\\u{1b}[2K x')); assert.match(q.text, /cut short: \d+ more characters\)$/); assert.ok(q.text.length < 4100);
+  assert.ok(q.text.includes('a\\u{202e}b\\u{1b}[2K x')); s.h.send({ type: 'answer', id: q.id, allow: false }); await s.reply();
+  s.h.say('long command'); assert.equal(await s.reply(2), '{"decision":"decline"}'); assert.equal(s.of('ask').length, 1, 'never put to the person');
 });
 
 test('files, more access and tools: the whole of it, and a yes for this once', async (t) => {

@@ -45,7 +45,7 @@ export function choose({ use, folder = '' } = {}, { env = process.env, home = ho
 
 // ------------------------------------------------------------------ Orbit's hands, as an MCP server for the harness
 export function serveHands(line, hands, { allowed }) {
-  const calls = new Map(); let buf = '';
+  const calls = new Map(); let buf = '';       // id → Set<AbortController>: ids may repeat, and every one of them is stopped
   const out = (m) => { if (line.writable) line.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'); };
   async function answer({ id, method, params: p = {} }) {
     if (method === 'initialize') { const c = await hands.connect(); return { protocolVersion: p.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fastagent', version: '1' }, instructions: c.instructions }; }
@@ -55,97 +55,232 @@ export function serveHands(line, hands, { allowed }) {
     const said = (text, outcome) => ({ content: [{ type: 'text', text }], isError: true, ...(outcome ? { structuredContent: { outcome } } : {}) });
     // Only while a turn of the person's runs: nothing moves on the screen after Stop, or by itself.
     if (!allowed()) return said('Not done: the person has stopped this, or asked for nothing just now.', 'cancelled');
-    const ctrl = new AbortController(); calls.set(id, ctrl);         // from here on Stop reaches it, also while fastagent is still starting
+    const ctrl = new AbortController(), mine = calls.get(id) || new Set(); mine.add(ctrl); calls.set(id, mine);   // from here on Stop reaches it, also while fastagent is still starting
     try {
       const { tools } = await hands.connect(); if (ctrl.signal.aborted || !allowed()) return said('Stopped.', 'cancelled');
       if (!tools.some((t) => t.name === p.name)) return said('There is no such tool.');
       const r = await hands.call(p.name, p.arguments || {}, { signal: ctrl.signal });
       return { content: [...(r.text || !r.images.length ? [{ type: 'text', text: r.text || 'Done.' }] : []), ...r.images.map((i) => ({ type: 'image', ...i }))], ...(r.ok ? {} : { isError: true }), ...(r.outcome ? { structuredContent: { outcome: r.outcome } } : {}) };
-    } catch (e) { return said(ctrl.signal.aborted ? 'Stopped.' : e.message, ctrl.signal.aborted ? 'cancelled' : null); } finally { calls.delete(id); }
+    } catch (e) { return said(ctrl.signal.aborted ? 'Stopped.' : e.message, ctrl.signal.aborted ? 'cancelled' : null); }
+    finally { mine.delete(ctrl); if (!mine.size && calls.get(id) === mine) calls.delete(id); }
   }
   line.setEncoding('utf8').on('error', () => {}).on('close', () => stop()).on('data', (d) => {
     buf += d; let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
       const l = buf.slice(0, nl); buf = buf.slice(nl + 1); let m; try { m = JSON.parse(l); } catch { continue; }
-      if (m?.method === 'notifications/cancelled') calls.get(m.params?.requestId)?.abort();
-      else if (m?.method && m.id !== undefined) answer(m).then((result) => out({ id: m.id, result }), (e) => out({ id: m.id, error: { code: e.code || -32603, message: e.message } }));
+      if (!m || typeof m !== 'object') continue;
+      if (m.method === 'notifications/cancelled') for (const c of calls.get(m.params?.requestId) || []) c.abort();
+      else if (m.method && m.id !== undefined) answer(m).then((result) => out({ id: m.id, result }), (e) => out({ id: m.id, error: { code: e.code || -32603, message: e.message } }));
     }
   });
-  function stop() { for (const c of calls.values()) c.abort(); }
+  function stop() { for (const set of calls.values()) for (const c of set) c.abort(); }
   return { stop };
 }
 
 // ------------------------------------------------------------------ one harness at a time, and one turn at a time
+// One Turn object owns a turn: its state ('starting' → 'running' → 'stopping' → 'settled'), its
+// questions, its timers and its session. One Session object owns an agent and its door. Anything
+// arriving from a session or a turn that is no longer the live one is refused, never routed on.
 export function createBrain({ hands, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {} }) {
-  let h = null, key = '', door = null, turn = null, leaving = false;         // turn: { send, stopping, done, questions }
+  let session = null, key = '', active = null, leaving = false;   // session: { agent, key, door, dead, words, ending }
 
   // Each session has a way in of its own, closed with it: what is left of an old one can't use the hands in the next one's turn.
-  async function openDoor() {
+  async function openDoor(mine) {
     const dir = WIN ? null : mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'orbit-baby-bridge-')), path = WIN ? `\\\\.\\pipe\\orbit-baby-${randomBytes(16).toString('hex')}` : join(dir, 'hands.sock');
-    const lines = new Map(), mine = {}; let open = true;
-    const server = net.createServer((c) => { if (!open) return c.destroy(); lines.set(c, serveHands(c, hands, { allowed: () => open && door === mine && !!turn && !turn.stopping })); c.on('close', () => lines.delete(c)); });
+    const lines = new Map(); let open = true, closed = false;
+    const server = net.createServer((c) => { if (!open) return c.destroy(); lines.set(c, serveHands(c, hands, { allowed: () => open && session === mine && active?.session === mine && (active.state === 'starting' || active.state === 'running') })); c.on('close', () => lines.delete(c)); });
     const gone = () => { if (dir) rmSync(dir, { recursive: true, force: true }); }; process.once('exit', gone);
-    await new Promise((ok, no) => server.once('error', no).listen(path, ok)); if (!WIN) chmodSync(path, 0o600); server.unref();
-    return Object.assign(mine, { path, stop() { for (const s of lines.values()) s.stop(); }, close() { open = false; for (const [c, s] of lines) { s.stop(); c.destroy(); } server.close(); process.off('exit', gone); gone(); } });
+    const discard = () => { try { server.close(); } catch {} process.off('exit', gone); gone(); };
+    try { await new Promise((ok, no) => server.once('error', no).listen(path, ok)); if (!WIN) chmodSync(path, 0o600); }
+    catch (e) { discard(); throw e; }
+    server.unref();
+    return { path, stop() { for (const s of lines.values()) s.stop(); }, close() { if (closed) return; closed = true; open = false; for (const [c, s] of lines) { s.stop(); c.destroy(); } discard(); } };
   }
 
-  // ---- questions: the harness's and fastagent's, one after the other
-  const put = (t) => { const q = t.questions[0]; if (q?.id !== t.on) { t.on = q?.id; t.send({ type: 'question', question: q ? { id: q.id, text: q.text, who: q.who } : null }); } };
-  const drop = (id) => { const t = turn; if (!t) return; t.questions = t.questions.filter((q) => q.id !== id); put(t); };
-  const add = (id, text, say, who) => { const t = turn; if (!t || t.stopping) return say(false); t.questions.push({ id, text, say, who }); put(t); };
-  let handsQ = null;
-  const fromHands = (q) => { if (handsQ) drop(handsQ); handsQ = null; if (q) { const id = handsQ = `hands:${q.id}`; add(id, q.text, (allow) => hands.answer(q.id, allow)); } };
-
-  function hear(m) {
-    if (m.type === 'ask') { const at = h; add(`brain:${m.id}`, m.text, (allow) => at.send({ type: 'answer', id: m.id, allow }), nameOf(turn?.use)); }
-    else if (m.type === 'ask_closed') drop(`brain:${m.id}`);
-    else if (m.type === 'reply') turn?.done(m.text);
-    else if ((m.type === 'status' || m.type === 'progress') && turn && !turn.stopping) turn.send({ type: 'step', label: m.text.replace(/\s+/g, ' ').slice(0, 200) });
+  // ---- ending a session: marked dead and unslotted first, so nothing it says late can land anywhere
+  function endSession(mine) {
+    if (!mine) return Promise.resolve();
+    if (mine.ending) return mine.ending;
+    mine.dead = true;
+    if (session === mine) session = null;
+    if (key === mine.key) key = '';
+    mine.door?.close(); mine.door = null;
+    const agent = mine.agent; mine.agent = null;
+    mine.ending = (async () => { try { await agent?.close(); } catch {} })();
+    return mine.ending;
   }
-  // hands.asks: Ken's choice (25 December 2026). Looking, scrolling, clicking and typing go ahead; fastagent still asks before what sends, buys, deletes or
-  // types a password. Opening an address, launching an app, filling in a form and a screenshot are asked about by the harness (ASKS_ITSELF in claude.mjs).
+
+  // ---- questions: the harness's and fastagent's, one after the other. Each entry is settled exactly once.
+  function show(t) {
+    const next = t.questions[0] || null;
+    if (next === t.shown) return;
+    t.shown = next;
+    try { t.send({ type: 'question', question: next ? { id: next.id, text: next.text, who: next.who } : null }); } catch {}
+  }
+  function settleQuestion(t, q, allow, { notify = true, emit = true } = {}) {
+    if (!q || q.settled) return { settled: false, took: false };
+    q.settled = true;
+    const at = t.questions.indexOf(q); if (at >= 0) t.questions.splice(at, 1);
+    if (t.handsQ === q) t.handsQ = null;
+    let took = true;
+    if (notify) { try { took = q.say(allow === true); } catch { took = false; } }
+    if (emit) show(t);
+    return { settled: true, took };
+  }
+  const denyAll = (t, emit = true) => { for (const q of [...t.questions]) settleQuestion(t, q, false, { emit: false }); if (emit) show(t); };
+  const denyStray = (sendAnswer, id) => { try { sendAnswer({ type: 'answer', id, allow: false }); } catch {} };
+  function fromHands(t, q) {
+    if (active !== t || t.state === 'settled') { if (q) { try { hands.answer(q.id, false); } catch {} } return; }
+    if (!q) { if (t.handsQ) settleQuestion(t, t.handsQ, false, { notify: false }); return; }   // fastagent closed it itself: no answer is owed
+    if (t.state === 'stopping') { try { hands.answer(q.id, false); } catch {} return; }
+    // Replaced: the old waiter gets its no, not silence. The same question told again is answered nothing: a no would answer this one.
+    if (t.handsQ) settleQuestion(t, t.handsQ, false, { emit: false, notify: t.handsQ.id !== `hands:${q.id}` });
+    const entry = { id: `hands:${q.id}`, text: q.text, who: undefined, settled: false, say: (allow) => { try { return hands.answer(q.id, allow === true); } catch { return false; } } };
+    t.handsQ = entry; t.questions.push(entry); show(t);
+  }
+
+  // ---- a turn settling, and Stop
+  function settleTurn(t, result) {
+    if (t.state === 'settled') return;
+    t.state = 'settled'; clearTimeout(t.startTimer); clearTimeout(t.stopTimer); t.startTimer = t.stopTimer = null; t.startSettle = null;
+    t.resolve(result);
+  }
+  function onStop(t) {
+    if (t.state === 'settled' || t.state === 'stopping') return;
+    const was = t.state; t.state = 'stopping';
+    denyAll(t);
+    t.session?.door?.stop();
+    if (was === 'starting' && t.startSettle) { t.startSettle('Stopped.'); return; }              // still starting: begin() owns the cleanup
+    const s = t.session;
+    let heard = false;
+    try { heard = !!s && !s.dead && !!s.agent?.up && !!s.agent.send({ type: 'stop' }); } catch { heard = false; }
+    if (!heard) { if (s) void endSession(s); return settleTurn(t, { undone: 'Stopped.' }); }
+    t.stopTimer = setTimeout(() => { const mine = t.session; void endSession(mine); settleTurn(t, { undone: 'Stopped.' }); }, stopMs);
+  }
+
+  // ---- what the harness says. `mine` is its session: a dead or replaced session says nothing to anyone.
+  function hear(mine, m) {
+    if (!m || typeof m !== 'object' || mine.dead || session !== mine) return;
+    const t = active;
+    if (m.type === 'status' && !mine.agent?.up) mine.words = String(m.text ?? '');
+    if (!t || t.session !== mine || t.state === 'settled') {
+      if (t?.state !== 'settled' && m.type === 'ask' && session === mine && !active) denyStray((a) => mine.agent?.send(a), m.id);
+      return;
+    }
+    if (m.type === 'ask') {
+      if (t.state === 'stopping') return denyStray((a) => mine.agent.send(a), m.id);
+      t.questions.push({ id: `brain:${m.id}`, text: m.text, who: nameOf(t.use), settled: false,
+        say: (allow) => { if (mine.dead || session !== mine) return false; try { return mine.agent.send({ type: 'answer', id: m.id, allow: allow === true }); } catch { return false; } } });
+      show(t);
+    }
+    else if (m.type === 'ask_closed') { const q = t.questions.find((x) => x.id === `brain:${m.id}` && !x.settled); if (q) settleQuestion(t, q, false, { notify: false }); }
+    else if (m.type === 'reply') {
+      if (t.state === 'running') settleTurn(t, { text: m.text });
+      else if (t.state === 'stopping') settleTurn(t, { undone: 'Stopped.' });
+      // in 'starting' nothing was dispatched yet: a reply now belongs to no turn of ours
+    }
+    else if ((m.type === 'status' || m.type === 'progress') && t.state !== 'stopping')
+      try { t.send({ type: 'step', label: String(m.text ?? '').replace(/\s+/g, ' ').slice(0, 200) }); } catch {}
+  }
+  function changed(mine, up) {
+    if (mine.dead || session !== mine) return;
+    const t = active;
+    if (up) { if (t?.session === mine && t.state === 'starting') t.startSettle?.(null); return; }
+    setImmediate(() => {                                  // a status saying why may follow onChange(false) in the same breath
+      if (mine.dead || session !== mine || active !== t || !t) return;
+      if (t.startSettle) t.startSettle(mine.words || `${nameOf(t.use)} didn't start.`);
+      else if (t.state === 'running') settleTurn(t, { undone: mine.words || `${nameOf(t.use)} stopped working.` });
+      else if (t.state === 'stopping') settleTurn(t, { undone: 'Stopped.' });
+    });
+  }
+
   async function begin(t, use, folder, resume) {
-    let words = '', settle; const ready = new Promise((ok) => { settle = ok; }); t.giveUp = () => settle('Stopped.'); const timer = setTimeout(() => settle(`${nameOf(use)} took too long to start.`), startMs);
-    let withHands = null; try { await hands.connect(); door = await openDoor(); withHands = { command: process.execPath, args: [join(HERE, 'bridge.mjs'), door.path], env: {}, asks: true }; } catch (e) { log(`no hands: ${e.message}`); turn?.send({ type: 'step', label: "Without fastagent, so it can't use your screen" }); }
-    if (t.stopping) { await end(); throw new Error('Stopped.'); }
-    const mine = h = make(use, { cwd: folder, resume, log, hands: withHands,
-      onMessage: (m) => { if (h !== mine && h) return; if (m.type === 'status' && !mine?.up) words = m.text; hear(m); },
-      onChange: (up) => { if (up) return settle(null); setImmediate(() => { settle(words || `${nameOf(use)} didn't start.`); if (h === mine) turn?.done(null, words || `${nameOf(use)} stopped working.`); }); } });
-    const wrong = await ready; clearTimeout(timer); t.giveUp = null; if (wrong) { await end(); throw new Error(wrong); }
+    const mine = { agent: null, key: JSON.stringify([use, folder]), door: null, dead: false, words: '', ending: null };
+    let settle; const ready = new Promise((ok) => { settle = ok; });
+    t.startSettle = (v) => { const s = t.startSettle; if (!s) return; t.startSettle = null; settle(v); };
+    t.startTimer = setTimeout(() => t.startSettle?.(`${nameOf(use)} took too long to start.`), startMs);
+    let withHands = null;
+    try {
+      await hands.connect();
+      if (t.state === 'stopping') throw new Error('Stopped.');
+      mine.door = await openDoor(mine);
+      withHands = { command: process.execPath, args: [join(HERE, 'bridge.mjs'), mine.door.path], env: {}, asks: true };
+    } catch (e) {
+      mine.door?.close(); mine.door = null;
+      if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; throw new Error('Stopped.'); }
+      log(`no hands: ${e.message}`); try { t.send({ type: 'step', label: "Without fastagent, so it can't use your screen" }); } catch {}
+    }
+    if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; mine.door?.close(); throw new Error('Stopped.'); }
+    try {
+      mine.agent = make(use, { cwd: folder, resume, log, hands: withHands,
+        onMessage: (m) => hear(mine, m), onChange: (up) => changed(mine, up) });
+    } catch (e) {                                  // the door was opened for this session only: it goes with the failure
+      clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null;
+      mine.dead = true; mine.door?.close(); mine.door = null;
+      if (session === mine) session = null;
+      throw e;
+    }
+    session = mine; t.session = mine;
+    const wrong = await ready; clearTimeout(t.startTimer); t.startTimer = null;
+    if (wrong) { await endSession(mine); throw new Error(wrong); }
+    if (t.state === 'stopping') throw new Error('Stopped.');
   }
-  async function end() { const old = h, was = door; h = null; key = ''; door = null; was?.close(); await old?.close(); }
 
   return {
     // → { text } or { undone }. `send` gets step and question events; aborting `signal` is Stop.
     async turn({ use, folder, text, fresh = false, send, signal }) {
-      if (turn) throw new Error('One thing at a time.');
-      let done; const over = new Promise((ok) => { done = (said, undone) => ok(undone ? { undone } : { text: said }); });
-      const t = turn = { use, send, stopping: false, done, questions: [], on: undefined };
-      let timer; const stop = () => {
-        t.stopping = true; for (const q of t.questions.splice(0)) q.say(false); put(t); door?.stop();
-        if (t.giveUp) return t.giveUp();                    // still starting: it isn't waited for
-        if (!h?.up || !h.send({ type: 'stop' })) return done(null, 'Stopped.');
-        timer = setTimeout(() => { end(); done(null, 'Stopped.'); }, stopMs);
-      };
-      hands.listen(fromHands); signal?.addEventListener('abort', stop, { once: true });
+      if (active) throw new Error('One thing at a time.');
+      let resolve; const over = new Promise((ok) => { resolve = ok; });
+      const t = active = { use, send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
+        startSettle: null, startTimer: null, stopTimer: null, resolve };
+      const stop = () => onStop(t);
+      hands.listen((q) => fromHands(t, q)); signal?.addEventListener('abort', stop, { once: true });
       try {
         if (signal?.aborted) return { undone: 'Stopped.' };
         const want = JSON.stringify([use, folder]);
-        if (h && (fresh || key !== want)) await end();
-        if (!h?.up) { const back = key === want && !fresh ? h?.id : null; if (h) await end(); send({ type: 'step', label: `Starting ${nameOf(use)}` }); await begin(t, use, folder, back || undefined); key = want; }
-        if (t.stopping) return { undone: 'Stopped.' };
-        if (!h.say(text)) return { undone: `${nameOf(use)} couldn't take that just now. Try again.` };
+        if (session && (fresh || key !== want)) await endSession(session);
+        if (!session?.agent?.up) {
+          const back = session && key === want && !fresh ? session.agent?.id : null;
+          if (session) await endSession(session);
+          if (t.state !== 'starting') return await over;          // Stop came while the old one was closing: nothing new is started
+          try { send({ type: 'step', label: `Starting ${nameOf(use)}` }); } catch {}
+          await begin(t, use, folder, back || undefined);
+          key = want;
+        } else t.session = session;
+        if (t.state === 'settled') return await over;
+        if (t.state === 'stopping') return { undone: 'Stopped.' };
+        t.state = 'running';                        // dispatched from here: its reply is this turn's
+        let said = false;
+        try { said = !!t.session?.agent?.say(text); } catch { said = false; }
+        if (!said) return { undone: `${nameOf(use)} couldn't take that just now. Try again.` };
         return await over;
-      } catch (e) { return { undone: e.message }; }
-      finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); door?.stop(); hands.listen(null); handsQ = null; for (const q of t.questions.splice(0)) q.say(false); turn = null; if (leaving) { leaving = false; await end(); } }
+      } catch (e) { return { undone: e?.message || String(e) }; }
+      finally {
+        clearTimeout(t.startTimer); clearTimeout(t.stopTimer);
+        signal?.removeEventListener('abort', stop);
+        t.state = 'settled';
+        denyAll(t, false);
+        try { t.session?.door?.stop(); } catch {}
+        hands.listen(null);
+        if (active === t) active = null;
+        if (leaving) { leaving = false; await endSession(t.session); }
+      }
     },
     // The person's own Allow / Don't, for the question on the orb and no other.
     answer(id, allow) {
-      const q = turn?.questions[0]; if (!q || q.id !== id || typeof allow !== 'boolean') return false;
-      const took = q.say(allow); drop(id); return took !== false;
+      const t = active;
+      if (!t || (t.state !== 'starting' && t.state !== 'running') || typeof allow !== 'boolean') return false;
+      const q = t.questions[0];
+      if (!q || q.settled || q.id !== id) return false;
+      return settleQuestion(t, q, allow).took !== false;
     },
     // Someone else answers from now on: the session ends, after the turn that may still be running.
-    async leave() { if (turn) leaving = true; else await end(); },
-    async close() { await end(); },
+    async leave() { if (active) leaving = true; else await endSession(session); },
+    async close() {
+      const t = active;
+      if (t && t.state === 'starting' && t.startSettle) t.startSettle('Stopped.');
+      else if (t && t.state !== 'settled') { denyAll(t, false); settleTurn(t, { undone: 'Stopped.' }); }
+      await endSession(session);
+    },
   };
 }

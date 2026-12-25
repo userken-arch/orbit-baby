@@ -36,6 +36,10 @@ test('questions of the harness and of fastagent come one at a time, and each ans
   s.brain.answer('hands:1', false); assert.deepEqual(s.hands.answers, [['1', false]]); assert.equal(asks().at(-1), null); assert.equal(s.brain.answer('hands:1', true), false);
   h.o.onMessage({ type: 'reply', text: 'ok' }); await p; await s.brain.close();
 });
+test("fastagent's question told twice is not answered no", async () => {
+  const s = setup(); const p = s.go('x'); await nap(20); s.hands.tell({ id: '7', text: 'send?' }); s.hands.tell({ id: '7', text: 'send?' }); assert.deepEqual(s.hands.answers, []);
+  assert.equal(s.brain.answer('hands:7', true), true); assert.deepEqual(s.hands.answers, [['7', true]]); s.made[0].o.onMessage({ type: 'reply', text: 'ok' }); await p; await s.brain.close();
+});
 test('Stop: an open question is a no, and a harness that does not hear it is closed', async () => {
   const s = setup(), c = new AbortController(); const p = s.go('x', { signal: c.signal }); await nap(20); s.made[0].deaf = true; s.made[0].o.onMessage({ type: 'ask', id: '1', text: 'run?' }); c.abort();
   assert.deepEqual(await p, { undone: 'Stopped.' }); assert.deepEqual(s.made[0].sent, [{ type: 'answer', id: '1', allow: false }, { type: 'stop' }]); assert.equal(s.made[0].closed, true); await s.brain.close();
@@ -77,4 +81,10 @@ test('the choice is kept, for a harness that is there and a folder that is', () 
   for (const [folder, why] of [['', /Which folder/], ['app', /whole path/], ['~/none', /no folder/]]) assert.throws(() => choose({ use: 'codex', folder }, o), why); assert.throws(() => choose({ use: 'constructor', folder: '~' }, o), /doesn't know/);
   choose({ use: 'codex', folder: '~/app' }, o); assert.deepEqual(chosen(o), { use: 'codex', folder: join(home, 'app') }); const f = join(home, '.config/orbit-baby/brain.json'); assert.equal(statSync(f).mode & 0o777, 0o600); assert.match(readFileSync(f, 'utf8'), /codex/);
   choose({ use: 'key' }, o); assert.equal(chosen(o), null);
+});
+test('Stop while the old session is still closing: over at once, and nothing new is started', async () => {
+  const s = setup(); const p = s.go('a'); await nap(20); s.made[0].o.onMessage({ type: 'reply', text: 'ok' }); await p;
+  s.made[0].close = () => nap(60);
+  const c = new AbortController(), next = s.go('b', { use: 'codex', signal: c.signal }); await nap(10); c.abort();
+  assert.deepEqual(await Promise.race([next, nap(400).then(() => 'still waiting')]), { undone: 'Stopped.' }); assert.equal(s.made.length, 1); await s.brain.close();
 });

@@ -1,3 +1,19 @@
+# Handoff: the review's first five, and KDE (25 December 2026, later)
+
+Branch `prototype`, committed locally, not pushed. Includes another session's `harness/desktop.mjs` (which Hyprland commands Claude Code runs unasked).
+
+- Fixed: addresses typed into a desktop browser; own key asks before opening, launching, a screenshot or a form; no second send after "not done"; fewer questions start a task; long commands are refused, long file changes say they are cut.
+- KDE: orb, panel, shortcut command, selected text (was broken, fixed in `layer.rs`) and a task with Allow. `app/tests-linux/run.sh kde`.
+- The Hyprland check now has a home of its own; before, it used the person's chosen agent.
+- Open: the old web panel (`runTask`) asks nothing before open or launch; a long file change still runs its unseen end on Allow; routing by rules still misses many phrasings, and nearly all Swahili ones.
+- A turn state-machine redesign from another session (`harness/`, `mcp.mjs`, `server.mjs`) is in, reviewed here with two small fixes. It closes the session-handling bugs that session reported
+  (one id twice, late replies after switching agents, the `null` line, leftover folders, Codex output without a newline), going by its probes; they weren't rerun here.
+  Still open by its report: two questions with one id are asked one after the other; a long file change still hides its end.
+- Seen by another session in a long live run (observations, causes unconfirmed, some likely fastagent's): window screenshots often fail on the first try (os error 11);
+  browser full screen sometimes refused; `look` misses some controls (Google Takeout's dropdowns and dialog checkboxes); long silences in slow tasks; a Windows VM window may have disturbed the mouse.
+
+---
+
 # Handoff: Orbit gets its brains (25 December 2026)
 
 Branch `prototype`. Everything below is committed there, and nothing is pushed. The older handoff follows further down.

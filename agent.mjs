@@ -91,6 +91,7 @@ export async function runAgent({ goal, hands, brain, capture, signal, onStep, co
   const rejected = [];         // what the done-gate said each time it said no
   const elements = new Map();  // number → label from the latest look, for the status line
   const timing = [];           // per step: ms thinking (model) and ms acting (fastagent)
+  let sent = false;            // a step that must not be repeated has been taken
   let talked = 0;              // answers in a row that were words and not a call
   let noBrowser = null;        // what fastagent said when no browser answered it
   let lastApp = null;          // the app the last action went to; null = the browser
@@ -116,7 +117,8 @@ export async function runAgent({ goal, hands, brain, capture, signal, onStep, co
     const remember = (page) => { elements.clear(); for (const line of page.split('\n')) { const c = controlOf(line); if (c) elements.set(...c); } };
 
     if (name === 'done') {
-      const { problem, unverified, page } = await checkDone(goal, hands, { app: lastApp, signal });
+      const checked = await checkDone(goal, hands, { app: lastApp, signal });
+      const { unverified, page } = checked.problem && (sent || SENDS.test(goal)) ? { unverified: 'what is playing' } : checked, problem = sent || SENDS.test(goal) ? undefined : checked.problem;
       timing.push({ step, tool: name, think, act: now() - asked - think });
       if (!problem) {
         onStep({ i: step, label: unverified ? 'Done (not confirmed)' : 'Done', tool: name, ok: true });
@@ -149,6 +151,9 @@ export async function runAgent({ goal, hands, brain, capture, signal, onStep, co
     const act = now() - began;
     if (act > LONG_CALL_MS) t0 += act - LONG_CALL_MS;
     timing.push({ step, tool: name, think, act });
+    const target = typeof args.target === 'number' ? elements.get(args.target) : args.target;
+    // A click that says so, or Enter: in a chat that is the send button.
+    if (r.ok && ((name === 'click' && SENDS.test(String(target ?? ''))) || (name === 'key' && /(^|\+)(kp_)?(enter|return)$/i.test(String(args.keys))) || (name === 'fill_form' && args.submit))) sent = true;
     onStep({ i: step, label, tool: name, ok: r.ok, ms: act, result: short(r.text, 300) });
     if (signal.aborted) return end(stopped);
     if (!r.ok && personSaidNo(r)) return end({ status: 'stopped', error: r.text, outcome: r.outcome });
@@ -176,7 +181,10 @@ export async function runAgent({ goal, hands, brain, capture, signal, onStep, co
 
 // ------------------------------------------------------------------ done-gate
 // The model's "done" is a claim; check the parts we can measure before accepting it.
-const WANTS_PLAY = /\b(play|playing|song|music|track|video|watch|listen|put on)\b/i;
+// Playing is asked for by a verb, at the start of the request or of a part of it: "send the video link to Amina" asks for none.
+const WANTS_PLAY = /(?:^|[,.;:]|\b(?:and|then|to|youtube|spotify|orbit|you|u|please|pls|kindly|now|also|hey|ok|okay|yo)\b)[\s,]*(?:play|start\s+playing|hit\s+play|watch|listen|hear|unpause|resume(?=\s*$|\s+(?:it|the\s+(?:song|music|video|movie)|playing|playback))|put\s+on(?!\s+(?:your|my|a\s+jacket))|put\s+(?:some\s+|the\s+|a\s+)?(?:\w+\s+)?(?:music|song)s?\s+on)\b/i;
+// A step that may have sent, paid or deleted something. After one, "not done" must not make the model do it again.
+const SENDS = /\b(send|post|publish|submit|reply|pay|buy|order|purchase|book|delete|remove|confirm|share|transfer|tell|message|text|email|tweet|dm|upload|apply|checkout)\b|➤|paper plane/i;
 const WANTS_FULLSCREEN = /\bfull ?screen\b/i;
 // Pausing, wherever it sits in the sentence ("can you pause this song", "hey, mute it"), unless
 // something is also to be played ("pause this and play X"). "stop" only counts with media words,

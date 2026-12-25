@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { asksItself, cleanEnv } from './claude.mjs';
-import { seen } from './words.mjs';
+import { MAX_ASK, seen, startOnly } from './words.mjs';
 
 // Another ACP agent is one more line here. `tool` says which of fastagent's tools a question is about, for an agent that marks
 // that itself (never read from a title, which can say anything).
@@ -25,11 +25,10 @@ export const AGENTS = {
   cursor: { name: 'Cursor', command: 'cursor-agent', args: ['acp'], site: 'cursor.com/cli', signIn: 'run cursor-agent and sign in there' },
 };
 
-const HANDS = 'fastagent', VERSION = 1, MAX_ASK = 4000, MAX_LINE = 64_000_000, POSIX = process.platform !== 'win32';
+const HANDS = 'fastagent', VERSION = 1, MAX_LINE = 64_000_000, POSIX = process.platform !== 'win32';
 const AUTH_REQUIRED = -32000, NOT_FOUND = -32002, NO_METHOD = -32601;
 
 // ------------------------------------------------------------------ words for the person
-const cut = (t, n) => (t.length > n ? `${t.slice(0, n)}… (cut short: ${t.length - n} more characters)` : t);
 const line = (t, n = 80) => { const s = seen(t).replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const list = (x) => (Array.isArray(x) ? x.filter((v) => v && typeof v === 'object') : []);
 const paths = (call) => [...new Set([...list(call.content).filter((c) => c.type === 'diff').map((c) => c.path), ...list(call.locations).map((l) => l.path)].filter((p) => typeof p === 'string' && p))];
@@ -54,7 +53,7 @@ export function doing(call) {
 }
 
 const HEAD = { execute: 'run a command', edit: 'change files', delete: 'delete files', move: 'move files', read: 'read files', search: 'search', fetch: 'fetch something from the network', switch_mode: 'change the way it works' };
-// What the agent wants to do, from the tool's real input; null when it doesn't say. Its own title is shown as its own words.
+// What the agent wants to do, from the tool's real input; null when it doesn't say, false when it can't be shown whole. Its own title is shown as its own words.
 export function question(call, name, cwd) {
   const input = call.rawInput, command = commandOf(input), where = command !== null && typeof input.cwd === 'string' ? input.cwd : null;
   const files = paths(call).filter((p) => command === null || (p !== where && p !== cwd));
@@ -63,10 +62,12 @@ export function question(call, name, cwd) {
   const diffs = list(call.content).filter((c) => c.type === 'diff').map((d) => `In ${d.path}\n${d.oldText ? `- ${String(d.oldText).split('\n').join('\n- ')}\n` : ''}+ ${String(d.newText ?? '').split('\n').join('\n+ ')}`);
   if (command === null && empty(input) && !files.length && !call.title) return null;
   const tool = typeof call.name === 'string' && call.name ? ` (${line(call.name)})` : '';
-  return cut(seen([`Let ${name} ${HEAD[call.kind] || 'use a tool'}${tool}?`, command ?? code, where && where !== cwd && `In the folder ${where}`,
-    files.join('\n'), diffs.join('\n\n'),                                           // every file first: a long change must not hide the others
-    !empty(more) && `With: ${typeof more === 'string' ? more : JSON.stringify(more, null, 1)}`,
-    call.title && call.title !== command && call.title !== call.name && `${name} calls it: ${call.title}`].filter(Boolean).join('\n\n')), MAX_ASK);
+  const head = seen([`Let ${name} ${HEAD[call.kind] || 'use a tool'}${tool}?`, where && where !== cwd && `In the folder ${where}`, files.join('\n')].filter(Boolean).join('\n\n'));      // warnings and every file first
+  const body = seen([command ?? code, diffs.join('\n\n'), !empty(more) && `With: ${typeof more === 'string' ? more : JSON.stringify(more, null, 1)}`,
+    call.title && call.title !== command && call.title !== call.name && `${name} calls it: ${call.title}`].filter(Boolean).join('\n\n'));
+  const all = [head, body].filter(Boolean).join('\n\n');
+  if (all.length <= MAX_ASK) return all;
+  return command === null && code === null && ['edit', 'delete', 'move'].includes(call.kind) ? startOnly(head, body) : false;
 }
 
 // ------------------------------------------------------------------ the session
@@ -103,10 +104,10 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   function asked({ id: rpc, params: p }) {
     const call = remember(p.toolCall || {}), options = list(p.options);
     const once = options.filter((o) => o.kind === 'allow_once' && typeof o.optionId === 'string'), no = options.find((o) => o.kind === 'reject_once' && typeof o.optionId === 'string')?.optionId;
-    const a = { rpc, id: `acp-${randomUUID()}`, call: call.toolCallId, yes: once[0]?.optionId, no, text: question(call, name, cwd) };
-    if (p.sessionId !== id || !up || turn?.stopping) return outcome(a);
+    const a = { rpc, id: `acp-${randomUUID()}`, call: call.toolCallId, yes: once[0]?.optionId, no, text: question(call, name, cwd), snap: snapOf(call) };
+    if (p.sessionId !== id || !up || !turn || turn.stopping) return outcome(a);   // a question with no live turn is a no
     // Two different "once" answers can't both be behind one Allow, and "always" is never given.
-    const why = once.length !== 1 ? "Orbit can only allow one thing, once, and that wasn't among the answers it takes" : !a.text ? "it didn't say what for" : null;
+    const why = once.length !== 1 ? "Orbit can only allow one thing, once, and that wasn't among the answers it takes" : a.text === false ? "it is too long to show you whole" : !a.text ? "it didn't say what for" : null;
     if (why) { outcome(a, no); return tell('progress', `${name} asked for permission${a.text ? ` (${line(call.title || doing(call))})` : ''}, and the answer was no: ${why}.`); }
     const hand = hands?.asks === true && known.tool?.(call);
     if (hand && call.rawInput && typeof call.rawInput === 'object' && asksItself(hand, call.rawInput)) return outcome(a, a.yes);
@@ -114,6 +115,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   }
 
   // ---- what the agent tells us
+  const snapOf = (call) => { try { return JSON.stringify([call.rawInput, call.content, call.locations, call.title, call.kind, call.name]); } catch { return ''; } };   // the whole call, not only the part that fits on screen
   function remember(c) {
     const was = calls.get(c.toolCallId) || {}, now = { ...was };
     for (const [k, v] of Object.entries(c)) if (v != null) now[k] = v;
@@ -137,8 +139,8 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
       const call = remember(u);
       if (/^(completed|failed)$/.test(call.status)) { calls.delete(u.toolCallId); return; }
       // The step changed while its question was on the screen: what the person reads must be what they allow, so it is asked anew.
-      const a = asks.find((x) => x.call === u.toolCallId), text = a && question(call, name, cwd);
-      if (a && text !== a.text) { const again = { ...a, text, id: `acp-${randomUUID()}` }; const at = asks.indexOf(a); close(a); if (text) { asks.splice(at, 0, again); next(); } else { outcome(a, a.no); next(); } }
+      const a = asks.find((x) => x.call === u.toolCallId), text = a && question(call, name, cwd), snap = a && snapOf(call);
+      if (a && (text !== a.text || snap !== a.snap)) { const again = { ...a, text, snap, id: `acp-${randomUUID()}` }; const at = asks.indexOf(a); close(a); if (text) { asks.splice(at, 0, again); next(); } else { outcome(a, a.no); next(); } }
       // Announced, but not yet with what it will do: the next update says that.
       if (call.status === 'pending' && !commandOf(call.rawInput) && !paths(call).length && empty(call.rawInput) && call.title === call.name) return;
       if (turn && !turn.stopping) tell('status', doing(call));
@@ -164,7 +166,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
     const t = turn = { words: null, stopping: false, refused: false, over: false, dropped: 0 };
     request('session/prompt', { sessionId: id, prompt: [{ type: 'text', text }] }).then((r) => {
       const last = turn === t && t.words?.text.trim(), and = (note) => (last ? `${last}\n\n(${note})` : note);
-      if (t.stopping && r.stopReason !== 'end_turn') { lay(); return finish(t, stopped(t)); }
+      if (t.stopping) { lay(); return finish(t, stopped(t)); }   // after Stop the answer is Stopped, however it ended
       finish(t, { end_turn: last || 'Done.', max_tokens: and('It stopped there: the answer reached its length limit.'), max_turn_requests: and('It stopped there: it reached its limit of steps for one message.'),
         refusal: and(`${name} won't go on with this.`), cancelled: and(t.refused ? 'You said no, so it stopped there.' : 'It was cancelled before it finished.') }[r.stopReason] ?? and("It stopped there and didn't say why."));
     }, (e) => { if (t.over) return; lay(); finish(t, t.stopping ? stopped(t) : trouble(e)); });
@@ -193,7 +195,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   const atExit = () => kill('SIGTERM');
   // The one way out, for close(), a failed start and an agent that dies. `why`: words for the person, or nothing.
   function end(why) {
-    if (ended) return; ended = true;
+    if (ended) return; ended = true; process.off('exit', atExit);
     const t = turn; up = false; later = []; clearTimeout(loose?.timer); loose = null;
     if (t) { if (!why) write({ method: 'session/cancel', params: { sessionId: id } }); lay(); finish(t, why || 'The session was closed.'); } else cancelAll();
     for (const w of waiting.values()) w.reject(new Error('closed')); waiting.clear();

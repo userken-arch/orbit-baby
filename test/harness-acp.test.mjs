@@ -151,10 +151,11 @@ test('close ends the turn, the agent and what the agent started, even an agent t
 
 test('the words of a question and a status', () => {
   const q = question({ kind: 'edit', content: [{ type: 'diff', path: '/a/one', oldText: 'x', newText: 'y'.repeat(9000) }, { type: 'diff', path: '/a/two', newText: 'z' }] }, 'Cursor');
-  assert.match(q, /^Let Cursor change files\?\n\n\/a\/one\n\/a\/two\n\nIn \/a\/one\n- x\n\+ yyy/); assert.match(q, /cut short: \d+ more characters\)$/);
+  assert.match(q, /Let Cursor change files\?\n\n\/a\/one\n\/a\/two\n\nIn \/a\/one\n- x\n\+ yyy/); assert.ok(q.length <= 4000); assert.match(q, /^ONLY PART IS SHOWN: \d+ more/);
+  assert.equal(question({ kind: 'execute', rawInput: { command: 'x'.repeat(9000) } }, 'X'), false);
   assert.equal(question({}, 'X'), null); assert.equal(question({ rawInput: {} , kind: 'other' }, 'X'), null);
   assert.equal(question({ title: 'ls -la', kind: 'execute' }, 'Gemini CLI'), 'Let Gemini CLI run a command?\n\nGemini CLI calls it: ls -la');
-  assert.equal(question({ rawInput: { command: 'ls', cwd: '/b', timeout: 5 } }, 'X', '/a'), 'Let X use a tool?\n\nls\n\nIn the folder /b\n\nWith: {\n "timeout": 5\n}');
+  assert.equal(question({ rawInput: { command: 'ls', cwd: '/b', timeout: 5 } }, 'X', '/a'), 'Let X use a tool?\n\nIn the folder /b\n\nls\n\nWith: {\n "timeout": 5\n}');
   assert.equal(question({ name: 'execute', title: 'execute', rawInput: { code: 'a()\nb("c")' } }, 'X'), 'Let X use a tool (execute)?\n\na()\nb("c")');
   assert.equal(question({ rawInput: { cmd: ['rm', 'a b'] } }, 'X'), 'Let X use a tool?\n\n["rm","a b"]');
   assert.equal(doing({ rawInput: { command: 'npm  test\n' } }), 'Running npm test'); assert.equal(doing({ kind: 'edit', locations: [{ path: '/a/b.js' }] }), 'Editing b.js'); assert.equal(doing({}), 'Using a tool');
