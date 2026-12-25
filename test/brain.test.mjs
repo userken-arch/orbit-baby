@@ -88,3 +88,12 @@ test('rate limits wait and retry; a used-up day, a bad key and no credit do not'
   s = scripted(no(429, 'Request too large. output tokens per minute: Limit 1000, Requested 2000. reduce max_tokens'), { choices: [{ message: { content: 'ok' } }] });
   await ask(s); assert.equal(s.sent[1].body.max_tokens, 900);
 });
+
+test('Groq "request too large" asks for less; errors hide account ids', async () => {
+  const { tokenCap, modelError } = await import('../brain.mjs');
+  const txt = JSON.stringify({ error: { message: 'Request too large for model `qwen/qwen3.8-27b` in organization `org_EXAMPLE` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1600.' } });
+  assert.equal(tokenCap(txt), 900);
+  assert.equal(tokenCap('{"error":{"message":"Rate limit reached, try again in 2s"}}'), 0);
+  assert.doesNotMatch(modelError(400, txt), /org_EXAMPLE/);
+  assert.match(modelError(429, '{"error":{"message":"Rate limit reached for requests per day (RPD): Limit 100. Please try again in 21h7m12.5s."}}'), /used up for today.*21h7m12s/);
+});

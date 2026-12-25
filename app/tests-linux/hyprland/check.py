@@ -82,7 +82,7 @@ try:
     fa=lambda: open(T+'/fa.log').read() if os.path.exists(T+'/fa.log') else ''; over=lambda: next((l for l in layers() if l[0]>100),None); there=lambda: hj('activewindow').get('class')==had; tap=lambda r,u: (lambda q: subprocess.run([S+'/vinput2','click',str(q[2]+q[0]-r),str(q[3]+q[1]-u)],env=env,timeout=5))(over())
     def do(t): run('toggle'); time.sleep(.6); keys('type '+t); keys('key Return')
     # With one's own key, Orbit asks before it opens an address.
-    def yes(): until(lambda:'needs-you' in (state() or ''),6); time.sleep(2.5); tap(60,34)    # armed after a moment; longer on a busy machine
+    def yes(): until(lambda:'needs-you' in (state() or ''),6); away(); time.sleep(2.5); tap(60,34)    # armed after a moment; the pointer comes to it, as a hand does
     do('open example.com and send it'); check('a task: nothing is opened before the yes',until(lambda:'needs-you' in (state() or ''),6) is not None and 'open {' not in fa(),state()); yes(); check('a task: the panel makes way, the orb works, the keyboard is back',until(lambda: 'open ' in fa(),4) is not None and state()=='{"state":"working","panel":false}' and there() and over(),(state(),over())); shot('12-step')
     check('its question shows over the orb',until(lambda:'needs-you' in (state() or ''),5) is not None,state()); tap(60,34); time.sleep(.2); check('a click as it appears answers nothing','answer' not in fa()); time.sleep(.9); shot('13-task-asks'); check('…and takes no keyboard',there()); tap(60,34)
     check('Allow goes to fastagent, and it is done',until(lambda:'done' in (state() or ''),5) is not None and 'answer allow' in fa(),fa().split(chr(10))[-4:]); time.sleep(.3); shot('14-done'); check('what came of it stands over the orb',over() is not None)

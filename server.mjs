@@ -1,45 +1,24 @@
 #!/usr/bin/env node
-// orbit-baby — Orbit's pocket-sized offspring.
-// One zero-dependency Node server + one HTML page: a ReelStream-style glass pill
-// that is always docked at the bottom of the screen, never steals focus, and when
-// opened sees the window you were looking at. Ask anything; fast streamed answers.
+// server.mjs — what the program in app/ talks to: it starts this, and only it knows the secret. Answers questions (with web
+// search), does tasks with the person's own key (brain.mjs, agent.mjs), or passes the words to a coding agent (harness/).
+// Either way the hands and their questions are fastagent's.
 //
-//   node server.mjs            # serve on 127.0.0.1:7474
-//   curl -s localhost:7474/api/toggle   # open/close the pill (bind this to a key)
-//
-// Two editions, one panel:
-//   Claude mode   fastagent's chat socket is up: what you type goes to your Claude Code session. No key.
-//   standalone    Orbit answers and acts itself with one API key (brain.mjs).
-// Either way the hands, the ring, the bar and the Allow question are fastagent's.
-//
-// Env: ORBIT_BABY_PORT, ORBIT_BABY_API_KEY or a key file, ORBIT_BABY_MODEL (see README).
+// Env: ORBIT_BABY_API_KEY or a key file, ORBIT_BABY_MODEL (see README).
 
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, readdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { homedir } from 'node:os';
-import net from 'node:net';
-import { execFile, spawn } from 'node:child_process';
 import { runAgent } from './agent.mjs';
-import { createMcp } from './mcp.mjs';
-import { browserBase, fastagentServer } from './fastagent.mjs';
+import { browserBase } from './fastagent.mjs';
 import { makeBrain, pickProvider, savedModel, setByEnv } from './brain.mjs';
 import { saveModel } from './setup.mjs';
 import { createHands } from './hands.mjs';
-import { askingFirst, guarded } from './guard.mjs';
+import { askingFirst } from './guard.mjs';
 import { autos, chosen, choose, createBrain, installed, nameOf } from './harness/index.mjs';
 import { createLog } from './harness/log.mjs';
 import { createChatLink } from './chatlink.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 let PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';
-const PROFILE = join(homedir(), '.local/share/orbit-baby/profile');
-
-// Window geometry (logical px). The pill window grows upward when an answer arrives.
-const WIN_W = 640, PILL_H = 64, MAX_H = 600, MARGIN_BOTTOM = 22;
-
 // ------------------------------------------------------------------ the one key
 // Read on each use, so adding a key needs no restart. Throws with words for the panel.
 const NO_KEY = 'No API key. Put one (Anthropic, Groq or OpenRouter) in ~/.config/orbit-baby/api_key, or connect Claude Code.';
@@ -204,7 +183,7 @@ async function searchAny(q, signal) {
 const RESEARCH = /^(?:(?:hey|ok|okay)[,\s]+)?(?:(?:can|could|would) you\s+|please\s+)*(?:do (?:some |a )?)?(?:research|find out|look into|dig into|investigate|background on|tell me (?:more )?about|(?:what|who) (?:is|are|was|were)\b(?! \d)|who'?s|what'?s (?:the )?(?:latest|news)|any news|learn about|more (?:info|information|about))\b/i;
 export function wantsResearch(q) { return RESEARCH.test(String(q).trim()); }
 
-export const PLAN_SYSTEM = `You plan web research for a desktop assistant. Given the user's question, the recent conversation and (if attached) a screenshot of their screen, write 1 to 3 short web search queries that together would answer it.
+export const PLAN_SYSTEM = `You plan web research for a desktop assistant. Given the user's question, the recent conversation, write 1 to 3 short web search queries that together would answer it.
 - Replace "this", "he", "she", "this guy", "that song" with the real names visible on screen or in the conversation.
 - Fix misspellings using names on screen (e.g. "looze canone" when the screen shows "Looze Cannon" → "Looze Cannon").
 - Vary the queries: the entity itself, plus what the user wants to know (who they are, background, latest news).
@@ -223,14 +202,13 @@ export function parseQueries(text) {
   } catch { return null; }
 }
 
-export async function planQueries(q, history, cap, mind, signal) {
+export async function planQueries(q, history, mind, signal) {
   const convo = history.filter((t) => typeof t.content === 'string').slice(-4)
     .map((t) => `${t.role}: ${t.content.slice(0, 500)}`).join('\n');
-  const system = PLAN_SYSTEM + `\n\nToday is ${new Date().toDateString()}. Never put an older year in a query about someone's current or latest news.` + (cap ? `\n\nThe screenshot is of "${cap.title}" (app: ${cap.class}).` : '') + (convo ? `\n\nRecent conversation:\n${convo}` : '');
-  const { text } = await mind.complete({ system, signal, maxTokens: 300, temperature: 0, messages: [{ role: 'user', text: `Question: ${q}`, image: picture(cap) }] });
+  const system = PLAN_SYSTEM + `\n\nToday is ${new Date().toDateString()}. Never put an older year in a query about someone's current or latest news.` + (convo ? `\n\nRecent conversation:\n${convo}` : '');
+  const { text } = await mind.complete({ system, signal, maxTokens: 300, temperature: 0, messages: [{ role: 'user', text: `Question: ${q}`, }] });
   return parseQueries(text);
 }
-const picture = (cap) => (cap ? { mimeType: 'image/jpeg', data: cap.jpeg.toString('base64') } : null);
 
 // Merge several result lists round-robin (each query's best hit first), one entry per URL.
 export function mergeResults(lists, max = 8) {
@@ -376,8 +354,6 @@ export function route(text) {
 // ------------------------------------------------------------------ ask (NDJSON stream)
 // Longest answer asked for: Groq's on-demand tier refuses more than 1000 output tokens a minute outright.
 const MAX_ANSWER_TOKENS = Number(process.env.ORBIT_BABY_MAX_TOKENS || 950);
-// "this", "here", "my screen", "he/she": the question is about what's on screen.
-export const aboutScreen = (q) => /\b(?:this|that|these|those|here|screen|window|page|tab|looking at|see|showing|he|she|him|her|they|them|it)\b/i.test(String(q));
 // "it", "them", "that one", "more": leans on the conversation, so planning is needed to name it.
 export const refersBack = (q) => /\b(?:it|its|that|this|those|these|they|them|he|she|him|her|more|again|same)\b/i.test(String(q));
 
@@ -400,18 +376,10 @@ async function ask(req, res) {
   const ctrl = new AbortController();
   res.on('close', () => ctrl.abort());
   if (!q) { send({ type: 'error', message: 'empty question' }); return res.end(); }
-  if (body.see && await recapture()) send({ type: 'capture', at: state.capture.at, title: state.capture.title });
   // The program in app/ keeps the line open for the whole task: it shows the steps, and closing the line is its Stop.
   const who = body.act === true && chosen();
   if (who) { await askHarness({ ...who, text: q === '/new' ? '' : withSelection(q, about), fresh: q === '/new' || body.fresh === true, send, signal: ctrl.signal }); return res.end(); }
   if (body.act === true && route(q) === 'do') { await actFor({ goal: q, about, history, send, signal: ctrl.signal }); return res.end(); }
-  if (body.act !== true && body.route !== false && route(q) === 'do') {
-    send({ type: 'handoff', goal: q });
-    res.end();
-    runTask(q, convoFor(body.recent, shortLink), taskCapture(body, state)).catch((e) => console.error('task failed to start:', e.message));
-    return;
-  }
-
   let mind;
   try { mind = brain((sec) => { if (sec) send({ type: 'notice', message: `The model is busy; trying again in ${Math.ceil(sec)} s.` }); }); }
   catch (e) { send({ type: 'error', message: e.message, ...(e.message === NO_KEY ? { code: 'no_key' } : {}) }); return res.end(); }
@@ -419,10 +387,6 @@ async function ask(req, res) {
   let system = SYSTEM;
   const researching = wantsResearch(q) || /\b(?:news|headlines)\b/i.test(q);
   const searching = body.web || researching;
-  // The screenshot goes along only when the question is about the screen, or for a plain question
-  // (no web). A news question with the speed-test page attached got answered about the speed test,
-  // and every image costs a large share of the free tier's tokens per minute.
-  const cap = body.see && (aboutScreen(q) || !searching) ? state.capture : null;
   if (searching) {
     let queries = null;
     // A news ask needs no planning call (the news feed picks top stories or the topic itself):
@@ -430,7 +394,7 @@ async function ask(req, res) {
     if (newsy(q) && !refersBack(q)) queries = [q];
     else {
       send({ type: 'status', message: 'Planning the search…' });
-      try { queries = await planQueries(about ? `${q}\n(about this text: ${about.slice(0, 500)})` : q, history, cap, mind, ctrl.signal); }
+      try { queries = await planQueries(about ? `${q}\n(about this text: ${about.slice(0, 500)})` : q, history, mind, ctrl.signal); }
       catch (e) { if (ctrl.signal.aborted) return res.end(); }
     }
     // The planner may say no search helps; the web toggle and research questions still search the words as typed.
@@ -457,13 +421,7 @@ async function ask(req, res) {
 
   const messages = history.filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string' && t.content)
     .map((t) => ({ role: t.role, text: t.content.slice(0, 6000) }));
-  if (cap) {
-    system += `\n\nThe attached image is a screenshot of the window the user was just looking at: "${cap.title}" (app: ${cap.class}). ` +
-      `Use it whenever the question could be about what is on screen ("this", "here", "what am I looking at", errors, code, pages). ` +
-      `Read text from it carefully; if something is unreadable, say so.`;
-    send({ type: 'status', message: 'Looking at your screen…' });
-  }
-  messages.push({ role: 'user', text: withSelection(q, about), image: picture(cap) });
+  messages.push({ role: 'user', text: withSelection(q, about) });
 
   const t0 = Date.now();
   try {
@@ -483,287 +441,15 @@ async function ask(req, res) {
   res.end();
 }
 
-// ------------------------------------------------------------------ Hyprland (direct socket, like fastctl)
-function hyprSocket() {
-  const base = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`, 'hypr');
-  const sig = process.env.HYPRLAND_INSTANCE_SIGNATURE
-    || (existsSync(base) ? readdirSync(base).sort()[0] : null);
-  return sig ? join(base, sig, '.socket.sock') : null;
-}
-
-function hypr(cmd) {
-  return new Promise((resolve, reject) => {
-    const path = hyprSocket();
-    if (!path) return reject(new Error('Hyprland socket not found'));
-    const s = net.createConnection(path);
-    let out = '';
-    s.on('connect', () => s.write(cmd));
-    s.on('data', (d) => { out += d; });
-    s.on('end', () => resolve(out.trim()));
-    s.on('error', reject);
-    s.setTimeout(3000, () => { s.destroy(); reject(new Error('Hyprland socket timeout')); });
-  });
-}
-const hyprJSON = async (what) => JSON.parse(await hypr(`j/${what}`));
-async function lua(code) {
-  const r = await hypr(`eval ${code}`);
-  if (r.startsWith('error')) throw new Error(r);
-  return r;
-}
-
-// Chromium derives the Wayland class from the --app URL host (port dropped) + profile name,
-// e.g. "chrome-127.0.0.1__-Default"; --class is ignored on Wayland. Match that exactly.
-const CLASS_RE = /^chrome-127\.0\.0\.1__-Default$/;
-const PARK = 'special:orbit-baby';   // hidden workspace where the panel waits while closed
-// Arch has gtk4-layer-shell in /usr/lib; where the distro has none (Mint) it is built into ~/.local, typelib beside it.
-const LAYER_SHELL_LIB = ['/usr/lib/libgtk4-layer-shell.so', '/usr/lib64/libgtk4-layer-shell.so', '/usr/lib/x86_64-linux-gnu/libgtk4-layer-shell.so',
-  join(homedir(), '.local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so'), join(homedir(), '.local/lib/libgtk4-layer-shell.so')].find((p) => existsSync(p));
-const LAYER_SHELL_GI = LAYER_SHELL_LIB && existsSync(join(dirname(LAYER_SHELL_LIB), 'girepository-1.0'))
-  ? [join(dirname(LAYER_SHELL_LIB), 'girepository-1.0'), process.env.GI_TYPELIB_PATH].filter(Boolean).join(':') : null;
-const CAPTURE_MAX_W = 1280;
-
 // The browser fastagent works in: yours, started with the debug port.
 const CDP_BASE = browserBase();
 
-// mode: 'idle' = small dimmed pill that never takes focus; 'open' = expanded, focused, sees your window.
-export const state = { mode: 'idle', prev: null, capture: null, task: null, proc: null,
-  claude: { up: false, chat: [], note: null, ask: null, wait: null } };
+// Claude Code's own questions, when it is connected through fastagent's chat socket (ORBIT_CHAT=1).
+export const state = { claude: { up: false, ask: null } };
 const listeners = new Set();
-function broadcast() {
-  const msg = `data: ${JSON.stringify(publicState())}\n\n`;
-  for (const r of listeners) r.write(msg);
-}
-export function publicState() {
-  const c = state.capture;
-  const t = state.task;
-  return { mode: state.mode, capture: c ? { title: c.title, class: c.class, at: c.at, w: c.w, h: c.h } : null,
-           task: t ? { goal: t.goal, waiting: t.waiting || 0, slow: t.slow || false, status: t.status, steps: t.steps.map(({ result, ...x }) => x), error: t.error, summary: t.summary, total_s: t.total_s, log: t.log.slice(-40) } : null,
-           claude: state.claude };
-}
-
-export const luaStr = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\x00-\x1f]/g, ' ') + '"';
-const pillWindow = async () => (await hyprJSON('clients')).find((c) => CLASS_RE.test(c.class));
-const forPill = (body) => `for _,w in ipairs(hl.get_windows({ class = ${luaStr('chrome-127.0.0.1__-Default')} })) do ${body} end`;
-
-async function geometry(w, h) {
-  const mons = await hyprJSON('monitors');
-  const m = mons.find((x) => x.focused) || mons[0];
-  const scale = m.scale || 1;
-  const mw = Math.round(m.width / scale), mh = Math.round(m.height / scale);
-  const reserved = m.reserved || [0, 0, 0, 0]; // left, top, right, bottom
-  return { x: m.x + Math.round((mw - w) / 2), y: m.y + mh - reserved[3] - h - MARGIN_BOTTOM, w, h };
-}
-
-async function place(w, h) {
-  const g = await geometry(w, h);
-  // capsule while short (radius = half height), soft rounded panel once it grows
-  const r = h <= 64 ? Math.floor(h / 2) : 24;
-  await lua(forPill(`hl.dispatch(hl.dsp.window.resize({ x = ${g.w}, y = ${g.h}, window = w })) hl.dispatch(hl.dsp.window.move({ x = ${g.x}, y = ${g.y}, window = w })) hl.dispatch(hl.dsp.window.set_prop({ prop = "rounding", value = "${r}", window = w }))`));
-  return g;
-}
-// Older runtime rules (from earlier builds, alive until Hyprland reloads) may have pinned the
-// window or set no_focus; pinned windows can't change workspace, so clear both explicitly.
-const unstick = () => lua(forPill('hl.dispatch(hl.dsp.window.pin({ action = "disable", window = w })) hl.dispatch(hl.dsp.window.set_prop({ prop = "no_focus", value = "0", window = w }))'));
-const park = () => lua(forPill(`hl.dispatch(hl.dsp.window.move({ workspace = ${luaStr(PARK)}, follow = false, window = w }))`));
-async function unpark() {
-  const m = (await hyprJSON('monitors')).find((x) => x.focused);
-  await lua(forPill(`hl.dispatch(hl.dsp.window.move({ workspace = ${m.activeWorkspace.id}, follow = false, window = w }))`));
-}
-const refocusPrev = () => {
-  const p = state.prev;
-  return p ? lua(`for _,w in ipairs(hl.get_windows({ class = ${luaStr(p.class)}, title = ${luaStr(p.title)} })) do hl.dispatch(hl.dsp.focus({ window = w })) end`).catch(() => {}) : null;
-};
-
-// The orb itself is a layer-shell surface (orb.py): clickable, never takes keyboard focus.
-let orbProc = null;
-function ensureOrb() {
-  if (orbProc && orbProc.exitCode === null && orbProc.signalCode === null) return;   // killed by a signal: exitCode stays null
-  orbProc = spawn('python3', ['-I', join(HERE, 'orb.py')], {
-    env: { ...process.env, ORBIT_BABY_PORT: String(PORT), ...(LAYER_SHELL_LIB ? { LD_PRELOAD: LAYER_SHELL_LIB } : {}), ...(LAYER_SHELL_GI ? { GI_TYPELIB_PATH: LAYER_SHELL_GI } : {}) },
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
-  orbProc.on('exit', (code) => { console.error(`orb.py exited (${code})`); });
-}
-process.on('exit', () => { try { orbProc?.kill(); } catch {} });
+const snapshot = () => `data: ${JSON.stringify(state)}\n\n`;
+function broadcast() { for (const r of listeners) r.write(snapshot()); }
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
-
-// The typing panel is a Chromium app window that waits, parked, on a hidden workspace.
-async function ensureWindow() {
-  ensureOrb();
-  if (await pillWindow()) return;
-  const g = await geometry(WIN_W, PILL_H);
-  await lua(`hl.window_rule({ name = "orbit-baby", match = { class = ${luaStr(CLASS_RE.source)} }, float = true, pin = false, no_focus = false, no_initial_focus = true, no_shadow = true, border_size = 0, rounding = 32, size = "${g.w} ${g.h}", move = "${g.x} ${g.y}", workspace = ${luaStr(PARK + ' silent')} })`);
-  mkdirSync(PROFILE, { recursive: true }); chmodSync(PROFILE, 0o700);
-  const cmd = `chromium --user-data-dir=${PROFILE} --app=http://${HOST}:${PORT}/ --no-first-run --no-default-browser-check --disable-extensions`;
-  await lua(`hl.dispatch(hl.dsp.exec_cmd(${luaStr(cmd)}))`);
-  // The rule opens it parked; still verify, since a move sent before the window maps is lost.
-  for (let i = 0; i < 80; i++) {
-    const w = await pillWindow();
-    if (w && w.workspace?.name === PARK) break;
-    if (w) { if (w.pinned) await unstick(); await park(); }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  state.mode = 'idle';
-}
-
-// The window you were looking at: most recently focused visible window that is not the pill.
-export function pickTarget(clients, monitors) {
-  const visible = new Set(monitors.map((m) => m.activeWorkspace?.id));
-  return clients
-    .filter((c) => !CLASS_RE.test(c.class) && c.mapped !== false && !c.hidden && visible.has(c.workspace?.id))
-    .sort((a, b) => (a.focusHistoryID ?? 99) - (b.focusHistoryID ?? 99))[0] || null;
-}
-
-function grim(where, w) {
-  const scale = Math.min(1, CAPTURE_MAX_W / w);
-  return new Promise((resolve, reject) => {
-    execFile('grim', [...where, '-s', scale.toFixed(3), '-t', 'jpeg', '-q', '72', '-'],
-      { encoding: 'buffer', maxBuffer: 16 << 20, timeout: 4000 },
-      (err, out) => (err ? reject(err) : resolve(out)));
-  });
-}
-// Just that window's own pixels (ext-foreign-toplevel capture: the pill and the orb drawn on
-// top of it are left out, so it can be retaken while the pill is open); else its screen region.
-async function grabWindow(t) {
-  const [x, y] = t.at, [w, h] = t.size;
-  if (t.stableId) { try { return await grim(['-T', t.stableId], w); } catch {} }
-  return grim(['-g', `${x},${y} ${w}x${h}`], w);
-}
-
-async function captureTarget(look = true) {
-  const [clients, monitors] = await Promise.all([hyprJSON('clients'), hyprJSON('monitors')]);
-  const t = pickTarget(clients, monitors);
-  state.prev = t ? { class: t.class, title: t.title, id: t.stableId } : null;
-  state.capture = null;
-  if (!t || !look) return;
-  try {
-    state.capture = { jpeg: await grabWindow(t), title: t.title, class: t.class, at: Date.now(), w: t.size[0], h: t.size[1] };
-  } catch (e) { console.error('capture failed:', e.message); }
-}
-
-// Retake the screenshot of the same window when a question is sent: a playing video or a
-// scrolling page has moved on since the pill opened. Keeps the old frame if that fails.
-async function recapture() {
-  const id = state.prev?.id;
-  if (!state.capture || !id) return false;
-  try {
-    const t = (await hyprJSON('clients')).find((c) => c.stableId === id);
-    if (!t) return false;
-    state.capture = { jpeg: await grabWindow(t), title: t.title, class: t.class, at: Date.now(), w: t.size[0], h: t.size[1] };
-    return true;
-  } catch (e) { console.error('recapture failed:', e.message); return false; }
-}
-
-async function open() {
-  await ensureWindow();
-  if (state.mode !== 'open') {
-    await captureTarget(!state.claude.up);   // look first, while your window is still in focus (Claude mode sends no picture)
-    state.mode = 'open'; state.claude.note = null;
-    broadcast();
-    await unpark();
-    await place(WIN_W, PILL_H);
-  }
-  // Focus can be lost if sent while the window is still arriving from the parked workspace: confirm.
-  for (let i = 0; i < 10; i++) {
-    await lua(forPill('hl.dispatch(hl.dsp.focus({ window = w }))'));
-    const a = await hyprJSON('activewindow').catch(() => ({}));
-    if (CLASS_RE.test(a.class || '')) break;
-    await new Promise((r) => setTimeout(r, 40));
-  }
-  return publicState();
-}
-
-async function close(reason) {
-  const pw = await pillWindow(); if (pw?.pinned) await unstick();
-  if (state.mode === 'idle' || state.mode === 'working') return publicState();
-  state.mode = 'idle'; state.capture = null;      // the picture lives only as long as the panel is open
-  broadcast();
-  await park();
-  if (reason !== 'blur') await refocusPrev();   // clicked away: leave focus where the user put it
-  return publicState();
-}
-
-async function toggle() {
-  await ensureWindow();
-  if (state.mode === 'working') return publicState();
-  return state.mode === 'open' ? close() : open();
-}
-
-// ---- Do: run a goal with fastagent's hands; the pill shrinks to a status bar while it works ----
-const hands = createMcp(fastagentServer(CDP_BASE)); hands.call = guarded(hands.call.bind(hands));      // this panel can't ask about a file, so there none is attached
-process.on('exit', () => hands.close());
-
-// The chat a "do" request came from, so the agent can resolve "open all of them": recent
-// questions and answers, plus the sources' real URLs (answers only carry [n] markers).
-// Source links handed to the agent are short aliases (/go/N → 302 to the exact URL): a model
-// copying a 150-character Google News article id by hand got it wrong and opened a 400 page.
-const goLinks = new Map();   // id → url, recent ones only
-let goNext = 1;
-export function shortLink(url) {
-  for (const [id, u] of goLinks) if (u === url) return `http://${HOST}:${PORT}/go/${id}`;
-  const id = goNext++; goLinks.set(id, url);
-  if (goLinks.size > 200) goLinks.delete(goLinks.keys().next().value);
-  return `http://${HOST}:${PORT}/go/${id}`;
-}
-export const goTarget = (id) => goLinks.get(Number(id)) || null;
-
-export function convoFor(recent, link = (u) => u) {
-  return (Array.isArray(recent) ? recent : []).slice(-3).map((t) => {
-    const src = (Array.isArray(t?.sources) ? t.sources : []).slice(0, 10)
-      .filter((s) => /^https?:\/\//.test(s?.url || ''))
-      .map((s, i) => `  [${i + 1}] ${String(s.title || s.domain || '').slice(0, 120)} — ${link(s.url)}`);
-    return `User: ${String(t?.q || '').slice(0, 300)}\nAssistant: ${String(t?.a || '').slice(0, 1200)}` + (src.length ? `\nSources:\n${src.join('\n')}` : '');
-  }).join('\n\n').slice(0, 6000);
-}
-
-const SLOW_STEP_MS = 5000;
-const mean = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
-
-// A task gets the screenshot only when the panel sent it with the picture switched on (Alt+S). A goal
-// from anywhere else (/api/do) never does: the stored picture is whatever was last in front, maybe private.
-export const taskCapture = (body, st) => (body?.see === true ? st.capture : null);
-
-async function runTask(goal, convo = '', capture = null) {
-  if (state.proc) throw new Error('a task is already running');
-  const t0 = Date.now();
-  const ctrl = new AbortController();
-  state.proc = ctrl;
-  state.task = { goal, status: 'planning', steps: [], log: [], error: null, summary: null, total_s: null };
-  state.capture = null;
-  // Get out of the way: status capsule, hand focus back to the window you were on.
-  state.mode = 'working'; broadcast();
-  await park();
-  await refocusPrev();
-
-  const t = state.task;
-  let slow = null;
-  const onStep = (st) => {
-    const prev = t.steps.findIndex((x) => x.i === st.i);
-    if (prev >= 0) t.steps[prev] = st; else t.steps.push(st);
-    t.status = 'running';
-    clearTimeout(slow); t.slow = false;
-    // fastagent waits inside the call while it asks you something, and MCP gives no sign of it: point at its bar.
-    if (st.running) slow = setTimeout(() => { t.slow = true; broadcast(); }, SLOW_STEP_MS);
-    if (!st.running) t.log.push(`${st.ok ? '✓' : '✗'} ${st.label}  [${st.tool}${st.ms != null ? ` ${st.ms}ms` : ''}]${st.result ? `\n    ${st.result.replace(/\n/g, '\n    ')}` : ''}`);
-    broadcast();
-  };
-  let out;
-  try {
-    const mind = brain((sec) => { t.waiting = sec ? Math.round(sec) : 0; broadcast(); });
-    out = await runAgent({ goal, hands, brain: mind, capture, signal: ctrl.signal, onStep, convo });
-    const { timing = [], usage = {} } = out;
-    if (timing.length) console.log(`task ${out.status}: ${timing.length} steps, model ${mean(timing.map((x) => x.think))} ms/step, hands ${mean(timing.map((x) => x.act))} ms/step, tokens in ${usage.input} (cached ${usage.cached}) out ${usage.output}, ${mind.model}`);
-  } catch (e) {
-    out = ctrl.signal.aborted ? { status: 'stopped', error: 'Stopped.' } : { status: 'failed', error: e.message };
-  }
-  clearTimeout(slow);
-  state.proc = null;
-  Object.assign(t, out, { slow: false });
-  t.total_s = Math.round((Date.now() - t0) / 100) / 10;
-  broadcast();
-  if (t.status === 'done') setTimeout(() => { if (state.mode === 'working' && !state.proc) finishTask(); }, 5000);
-  return publicState();
-}
 
 // ---- Do, for the program in app/: the same loop, told over the line the request came on ----
 // Allow / Don't comes to Orbit here (hands.mjs), so it needs no window of ours and no Hyprland.
@@ -819,79 +505,20 @@ export async function actFor({ goal, about = '', history = [], send, signal }, {
   } finally { hands.listen(null); over(); }
 }
 
-// ---- Claude mode: the panel talks to your Claude Code session (chatlink.mjs) ----
-// The chat is kept here, not in the page: replies arrive whenever Claude sends them, panel open or not.
+// ---- Claude Code's questions (chatlink.mjs) ----
 let link = null;
-export function chatAdd(claude, who, text, open, at = Date.now()) {
-  // A status is a passing "what's happening": the next line replaces it. Claude's words while it works
-  // ('progress') stay in the chat, as in the terminal.
-  if (claude.chat.at(-1)?.who === 'status') claude.chat.pop();
-  claude.chat = [...claude.chat, { who, text: String(text).slice(0, 20_000), at }].slice(-60);
-  // The orb, while the panel is closed: the current line, and under it Claude's latest words in this turn.
-  if (who === 'you' || who === 'claude') claude.said = null;
-  if (who === 'progress') claude.said = String(text).slice(0, 300);
-  claude.note = open || who === 'you' ? null
-    : who === 'claude' ? { who, text: String(text).slice(0, 300) }
-    : { who: 'status', text: String(text).slice(0, 300), ...(who === 'status' && claude.said ? { said: claude.said } : {}) };
-}
-// A status on the orb means "what's happening now". If nothing follows for a minute (Claude finished without
-// answering in the panel), the orb goes back to idle instead of showing a stale line.
-const STATUS_TTL_MS = 60_000;
-function expireStatus() {
-  const n = state.claude.note; if (n?.who !== 'status') return;
-  setTimeout(() => { if (state.claude.note === n) { state.claude.note = null; broadcast(); } }, STATUS_TTL_MS).unref?.();
-}
-// What a session's messages do to the state the orb and the panel show. Apart from the socket, so that any connection which speaks
-// chatlink.mjs's message types can use it.
 export const linkEvents = {
-    onMessage: (m) => {
-      const c = state.claude, open = state.mode === 'open';
-      if (m.type === 'ask' || m.type === 'wait') {
-        c[m.type] = { id: m.id, text: String(m.text).slice(0, 400) + (String(m.text).length > 400 ? '… (cut short: there is more)' : '') };
-        c.note = open ? null : { who: m.type, text: c[m.type].text, id: m.id };
-      } else if (m.type === 'ask_closed' || m.type === 'wait_closed') {
-        const k = m.type === 'ask_closed' ? 'ask' : 'wait';
-        if (c[k]?.id === m.id) c[k] = null;
-        if (c.note?.id === m.id) { c.note = { who: 'status', text: 'Going on' }; expireStatus(); }
-      } else { chatAdd(c, { reply: 'claude', progress: 'progress' }[m.type] || 'status', m.text, open); expireStatus(); }
-      broadcast();
-    },
-    onChange: (up) => {
-      state.claude.up = up;
-      if (!up && state.claude.chat.at(-1)?.who === 'status') state.claude.chat.pop();   // nothing is happening any more
-      if (!up) { state.claude.note = null; state.claude.ask = state.claude.wait = null; }  // nothing to answer any more
-      broadcast();
-    },
+  onMessage: (m) => {
+    if (m.type === 'ask') state.claude.ask = { id: m.id, text: String(m.text).slice(0, 400) + (String(m.text).length > 400 ? '… (cut short: there is more)' : '') };
+    else if (m.type === 'ask_closed' && state.claude.ask?.id === m.id) state.claude.ask = null;
+    else return;
+    broadcast();
+  },
+  onChange: (up) => { state.claude.up = up; if (!up) state.claude.ask = null; broadcast(); },
 };
-// other: a connection of another kind with chatlink.mjs's shape ({ up, say, send, close }), made from the same events.
+// other: a connection of another kind with chatlink.mjs's shape ({ up, send, close }), made from the same events.
 export function startLink(path, other = createChatLink) {
   return link = other({ ...(path ? { path } : {}), ...linkEvents });
-}
-function sayToClaude(text) {
-  text = String(text || '').trim().slice(0, 20_000);
-  if (!text) return { error: 'empty message' };
-  if (!link?.say(text)) return { error: "Claude Code isn't connected any more; nothing was sent." };
-  chatAdd(state.claude, 'you', text, true); broadcast();
-  return { ok: true };
-}
-
-async function stopTask() {
-  if (state.proc) { state.proc.abort(); return publicState(); }
-  return finishTask();
-}
-
-// Leave the status bar: back to idle (or open with the log if the user clicked a failure).
-async function finishTask(show = false) {
-  if (state.proc) return publicState();
-  if (show) { state.mode = 'idle'; return open(); }
-  state.mode = 'idle'; broadcast();
-  return publicState();
-}
-
-async function setHeight(h) {
-  if (state.mode !== 'open') return { ok: false, reason: 'idle' };
-  h = Math.max(PILL_H, Math.min(MAX_H, Math.round(h)));
-  return { ok: true, ...(await place(WIN_W, h)) };
 }
 
 // ------------------------------------------------------------------ http
@@ -902,44 +529,13 @@ function readBody(req) {
   });
 }
 
-// ---- Save the conversation as a Markdown note (one file per save, never overwritten) ----
-const NOTES_DIR = process.env.ORBIT_BABY_NOTES_DIR || join(homedir(), 'Documents', 'Orbit Notes');
-const pad = (n) => String(n).padStart(2, '0');
-export function noteName(turns, d = new Date()) {
-  const topic = String(turns[0]?.q || 'conversation').replace(/[^\p{L}\p{N} '-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 50).trim();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())} ${topic || 'conversation'}.md`;
-}
-export function noteMarkdown(turns, d = new Date()) {
-  const out = [`# ${String(turns[0]?.q || 'Orbit conversation').slice(0, 120)}`, '', `*Saved from Orbit Baby, ${d.toLocaleString()}*`, ''];
-  for (const t of turns) {
-    out.push(`## ${String(t.q)}`, '', String(t.a), '');
-    const src = Array.isArray(t.sources) ? t.sources : [];
-    if (src.length) { out.push('Sources:', ...src.map((s, i) => `${i + 1}. [${s.title || s.domain || s.url}](${s.url})`), ''); }
-  }
-  return out.join('\n');
-}
-function saveNote(turns) {
-  turns = (Array.isArray(turns) ? turns : []).filter((t) => t && t.q && t.a).slice(-50);
-  if (!turns.length) throw new Error('nothing to save');
-  mkdirSync(NOTES_DIR, { recursive: true });
-  const d = new Date(), file = join(NOTES_DIR, noteName(turns, d));
-  writeFileSync(file, noteMarkdown(turns, d), { flag: 'wx' });
-  return file;
-}
-
-const STATIC = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/inter-latin.woff2': ['inter-latin.woff2', 'font/woff2'],
-};
-
 const json = (res, code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 
-// `token`: the server inside the prototype answers its own program only, and does nothing but answer.
+// `token`: the program's secret. Only tests leave it out.
 export function createApp({ token = '' } = {}) {
   return createServer(async (req, res) => {
     const url = new URL(req.url, `http://${HOST}`);
     if (token && req.headers['x-orbit-token'] !== token) return json(res, 403, { error: 'not yours' });
-    if (token && !/^\/api\/(ask|brain|events|health|model|task\/answer|claude\/\w+)$/.test(url.pathname)) return json(res, 404, { error: 'not found' });
     // Local-only: refuse cross-site browser requests (DNS-rebinding / CSRF guard). A GET from a page (an <img>) carries no Origin, but says where it is from.
     if (url.pathname.startsWith('/api/') && !['same-origin', 'none', undefined].includes(req.headers['sec-fetch-site'])) return json(res, 403, { error: 'bad origin' });
     const host = req.headers.host || '';
@@ -948,17 +544,6 @@ export function createApp({ token = '' } = {}) {
     if (req.method === 'POST' && origin && !new RegExp(`^http://(127\\.0\\.0\\.1|localhost):${PORT}$`).test(origin))
       return json(res, 403, { error: 'bad origin' });
     try {
-      if (req.method === 'GET' && STATIC[url.pathname]) {
-        const [file, type] = STATIC[url.pathname];
-        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });   // no page may embed the panel
-        return res.end(readFileSync(join(HERE, 'web', file)));
-      }
-      const go = url.pathname.match(/^\/go\/(\d+)$/);
-      if (go && req.method === 'GET') {
-        const to = goTarget(go[1]);
-        if (!to) return json(res, 404, { error: 'unknown link' });
-        res.writeHead(302, { Location: to, 'Cache-Control': 'no-store' }); return res.end();
-      }
       if (url.pathname === '/api/health') {
         let p = null, why = null; try { p = pickProvider(); } catch (e) { why = e.message; }
         return json(res, 200, { ok: true, edition: state.claude.up ? 'claude' : p ? 'standalone' : 'none', provider: p?.name || null, model: p?.model || null, key: Boolean(p), error: why || undefined,
@@ -981,64 +566,16 @@ export function createApp({ token = '' } = {}) {
       if (url.pathname === '/api/ask' && req.method === 'POST') return await ask(req, res);
       if (url.pathname === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-        res.write(`data: ${JSON.stringify(publicState())}\n\n`);
+        res.write(snapshot());
         listeners.add(res); req.on('close', () => listeners.delete(res));
         return;
       }
-      if (url.pathname === '/api/capture.jpg') {
-        if (!state.capture) return json(res, 404, { error: 'no capture' });
-        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
-        return res.end(state.capture.jpeg);
-      }
-      if (url.pathname === '/api/start') { await ensureWindow(); return json(res, 200, publicState()); }
-      if (url.pathname === '/api/toggle' || url.pathname === '/api/summon') return json(res, 200, await toggle());
-      if (url.pathname === '/api/open' && req.method === 'POST') {
-        if (state.mode === 'working') return json(res, 200, await (state.proc ? stopTask() : finishTask(state.task?.status !== 'done')));
-        return json(res, 200, await open());
-      }
-      if (url.pathname === '/api/do' && req.method === 'POST') {
-        const { goal } = JSON.parse(await readBody(req) || '{}');
-        if (!String(goal || '').trim()) return json(res, 400, { error: 'empty goal' });
-        runTask(String(goal).trim().slice(0, 1000)).catch((e) => console.error('task:', e.message));
-        return json(res, 200, { started: true });
-      }
-      if (url.pathname === '/api/stop' && req.method === 'POST') return json(res, 200, await stopTask());
-      if (url.pathname === '/api/say' && req.method === 'POST') {
-        // This becomes Ken's own words in Claude Code, so only the panel's page may send it.
-        if (!origin) return json(res, 403, { error: 'only the panel can speak' });
-        const text = JSON.parse(await readBody(req) || '{}').text;
-        // Sent: the panel folds into the orb, which shows what Claude is doing and then its answer (orb.py),
-        // and your window gets the keyboard back. Only when the link is up, so words are never lost.
-        if (link?.up && String(text || '').trim() && state.mode === 'open') await close('sent');
-        const r = sayToClaude(text);
-        if (r.ok && state.mode !== 'open') { state.claude.note = { who: 'status', text: 'Sent to Claude Code' }; expireStatus(); broadcast(); }
-        return json(res, r.error ? 409 : 200, r);
-      }
-      // The person's buttons in Claude mode (the orb and the panel): Stop, Allow / Don't, Next.
-      if (url.pathname.startsWith('/api/claude/') && req.method === 'POST') {
-        const b = JSON.parse(await readBody(req) || '{}'), c = state.claude, what = url.pathname.slice(12);
-        let msg = null;
-        if (what === 'stop') msg = { type: 'stop' };
-        else if (what === 'answer' && c.ask && b.id === c.ask.id && typeof b.allow === 'boolean') { msg = { type: 'answer', id: b.id, allow: b.allow }; c.ask = null; }
-        else if (what === 'next' && c.wait && b.id === c.wait.id) { msg = { type: 'next', id: b.id }; c.wait = null; }
-        if (!msg) return json(res, 409, { error: 'nothing to answer' });
-        if (!link?.send(msg)) return json(res, 409, { error: "Claude Code isn't connected." });
-        if (c.note?.who === 'ask' || c.note?.who === 'wait') c.note = { who: 'status', text: msg.type === 'answer' ? (msg.allow ? 'Allowed' : 'Not allowed') : msg.type === 'next' ? 'Going on' : 'Stopping' };
-        broadcast(); return json(res, 200, { ok: true });
-      }
-      if (url.pathname === '/api/clear' && req.method === 'POST') { state.claude.chat = []; state.claude.note = null; broadcast(); return json(res, 200, { ok: true }); }
-      if ((url.pathname === '/api/close' || url.pathname === '/api/hide') && req.method === 'POST') {
-        const { reason } = JSON.parse(await readBody(req) || '{}');
-        return json(res, 200, await close(reason));
-      }
-      if (url.pathname === '/api/notes' && req.method === 'POST') {
-        const { turns } = JSON.parse(await readBody(req) || '{}');
-        const file = saveNote(turns);
-        return json(res, 200, { ok: true, file, shown: file.replace(homedir(), '~') });
-      }
-      if (url.pathname === '/api/size' && req.method === 'POST') {
-        const { h } = JSON.parse(await readBody(req) || '{}');
-        return json(res, 200, await setHeight(Number(h) || PILL_H));
+      // The person's Allow / Don't to a question of Claude Code's.
+      if (url.pathname === '/api/claude/answer' && req.method === 'POST') {
+        const b = JSON.parse(await readBody(req) || '{}'), c = state.claude;
+        if (!c.ask || b.id !== c.ask.id || typeof b.allow !== 'boolean') return json(res, 409, { error: 'nothing to answer' });
+        if (!link?.send({ type: 'answer', id: b.id, allow: b.allow })) return json(res, 409, { error: "Claude Code isn't connected." });
+        c.ask = null; broadcast(); return json(res, 200, { ok: true });
       }
       json(res, 404, { error: 'not found' });
     } catch (e) {
@@ -1049,10 +586,11 @@ export function createApp({ token = '' } = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  // Started by the Rust prototype (app/): no chat link unless ORBIT_CHAT=1, or fastagent would take it for the panel; and it ends when its starter does.
-  const inside = process.env.ORBIT_BABY_INSIDE === '1';
+  // Started by the program in app/, and only by it: it ends when its starter does.
+  if (process.env.ORBIT_BABY_INSIDE !== '1') { console.error('server.mjs is started by Orbit itself: run app/target/release/orbit'); process.exit(1); }
   // The secret comes as the first line of its input, never in the environment: that can be read from /proc, also by an agent Orbit has started.
-  const token = inside ? await new Promise((ok) => { let t = ''; process.stdin.setEncoding('utf8').on('data', function first(d) { t += d; const n = t.indexOf('\n'); if (n >= 0) { process.stdin.off('data', first); ok(t.slice(0, n).trim()); } }).on('end', () => process.exit(0)); }) : '';
-  if (inside) { if (!token) { console.error('no secret came'); process.exit(1); } process.stdin.resume(); }
-  createApp({ token: inside ? token : '' }).listen(PORT, HOST, function () { PORT = this.address().port; if (!inside || process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
+  const token = await new Promise((ok) => { let t = ''; process.stdin.setEncoding('utf8').on('data', function first(d) { t += d; const n = t.indexOf('\n'); if (n >= 0) { process.stdin.off('data', first); ok(t.slice(0, n).trim()); } }).on('end', () => process.exit(0)); });
+  if (!token) { console.error('no secret came'); process.exit(1); }
+  process.stdin.resume();
+  createApp({ token }).listen(PORT, HOST, function () { PORT = this.address().port; if (process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
 }

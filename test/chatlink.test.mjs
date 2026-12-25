@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChatLink } from '../chatlink.mjs';
-import { chatAdd } from '../server.mjs';
+import { linkEvents, state } from '../server.mjs';
 import { fakeChat } from '../dev/fake-chat.mjs';
 
 const until = async (f, ms = 3000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 10)); } };
@@ -42,27 +42,9 @@ test('connects when the socket appears, talks both ways, notices it going, and c
   assert.ok(!existsSync(dir));
 });
 
-test('the kept chat: a status is replaced by what follows; the orb gets a note only while the panel is closed', () => {
-  const c = { chat: [], note: null };
-  chatAdd(c, 'you', 'hello', true, 1); chatAdd(c, 'status', 'reading', false, 2);
-  assert.deepEqual(c.note, { who: 'status', text: 'reading' });
-  chatAdd(c, 'claude', 'done', false, 3);
-  assert.deepEqual(c.chat.map((m) => m.who), ['you', 'claude']);
-  assert.deepEqual(c.note, { who: 'claude', text: 'done' });
-  chatAdd(c, 'claude', 'more', true, 4);
-  assert.equal(c.note, null);
-});
-test("Claude's words while it works stay in the chat, and sit under the orb's current line", () => {
-  const c = { chat: [], note: null };
-  chatAdd(c, 'you', 'play it on spotify', true, 1);
-  chatAdd(c, 'progress', "No Spotify app is installed, so I'm using the web player.", false, 2);
-  assert.deepEqual(c.note, { who: 'status', text: "No Spotify app is installed, so I'm using the web player." });
-  chatAdd(c, 'status', 'Opening open.spotify.com', false, 3);
-  assert.deepEqual(c.note, { who: 'status', text: 'Opening open.spotify.com', said: "No Spotify app is installed, so I'm using the web player." });
-  chatAdd(c, 'status', 'Clicking “Play”', false, 4);
-  chatAdd(c, 'claude', 'Playing on Spotify.', false, 5);
-  assert.deepEqual(c.chat.map((m) => m.who), ['you', 'progress', 'claude']);
-  assert.deepEqual(c.note, { who: 'claude', text: 'Playing on Spotify.' });
-  chatAdd(c, 'you', 'thanks', true, 6); chatAdd(c, 'status', 'Reading the page', false, 7);
-  assert.deepEqual(c.note, { who: 'status', text: 'Reading the page' });       // last turn's words are gone
+test("Claude Code's question is kept until it is answered or taken back, and goes with the connection", () => {
+  linkEvents.onChange(true); linkEvents.onMessage({ type: 'ask', id: '1', text: 'x'.repeat(500) }); assert.match(state.claude.ask.text, /cut short/);
+  linkEvents.onMessage({ type: 'status', text: 'reading' }); linkEvents.onMessage({ type: 'ask_closed', id: 'other' }); assert.equal(state.claude.ask.id, '1');
+  linkEvents.onMessage({ type: 'ask_closed', id: '1' }); assert.equal(state.claude.ask, null);
+  linkEvents.onMessage({ type: 'ask', id: '2', text: 'send?' }); linkEvents.onChange(false); assert.deepEqual(state.claude, { up: false, ask: null });
 });

@@ -1,3 +1,10 @@
+# Handoff: the old web panel is gone (25 December 2026)
+
+Ken said they don't use it. Removed: `orb.py`, `sentinel.py`, `web/`, `bin/orbit-baby`, and in `server.mjs` port 7474 without a secret, `runTask`,
+window capture and save-as-note. Now only `app/` starts the server. Notes below that mention the old panel are history.
+
+---
+
 # Handoff: the review's first five, and KDE (25 December 2026, later)
 
 Branch `prototype`, committed locally, not pushed. Includes another session's `harness/desktop.mjs` (which Hyprland commands Claude Code runs unasked).

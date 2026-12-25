@@ -44,22 +44,9 @@ test('searchProvider: keyless either way', async () => {
   assert.equal(searchProvider({ ORBIT_BABY_SEARXNG_URL: 'http://s' }), 'searxng');
 });
 
-test('pickTarget: most recent visible non-pill window', async () => {
-  const { pickTarget } = await import('../server.mjs');
-  const mons = [{ activeWorkspace: { id: 2 } }];
-  const clients = [
-    { class: 'chrome-127.0.0.1__-Default', focusHistoryID: 0, workspace: { id: 2 }, mapped: true },
-    { class: 'foot', title: 'term', focusHistoryID: 2, workspace: { id: 2 }, mapped: true },
-    { class: 'chromium', title: 'YouTube', focusHistoryID: 1, workspace: { id: 2 }, mapped: true },
-    { class: 'code', title: 'other ws', focusHistoryID: 0.5, workspace: { id: 1 }, mapped: true },
-  ];
-  assert.equal(pickTarget(clients, mons).title, 'YouTube');
-  assert.equal(pickTarget([clients[0]], mons), null);
-});
-
-test('luaStr escapes quotes, backslashes and control chars', async () => {
-  const { luaStr } = await import('../server.mjs');
-  assert.equal(luaStr('a"b\\c\nd'), '"a\\"b\\\\c d"');
+test('a question that leans on the conversation is planned, a plain news one is not', async () => {
+  const { refersBack } = await import('../server.mjs');
+  assert.ok(!refersBack('what was on the news today?')); assert.ok(refersBack('any news about her?'));
 });
 
 test('route: actions go to fastagent, questions get answers', async () => {
