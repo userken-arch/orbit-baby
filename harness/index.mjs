@@ -114,7 +114,7 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     if (key === mine.key) key = '';
     mine.door?.close(); mine.door = null;
     const agent = mine.agent; mine.agent = null;
-    mine.ending = (async () => { try { await agent?.close(); } catch {} })();
+    mine.ending = (async () => { if (!agent?.close) return; let t; try { await Promise.race([Promise.resolve().then(() => agent.close()), new Promise((r) => { t = setTimeout(r, stopMs); })]); } catch {} finally { clearTimeout(t); } })();
     return mine.ending;
   }
 
@@ -172,7 +172,7 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     const t = active;
     if (m.type === 'status' && !mine.agent?.up) mine.words = String(m.text ?? '');
     if (!t || t.session !== mine || t.state === 'settled') {
-      if (t?.state !== 'settled' && m.type === 'ask' && session === mine && !active) denyStray((a) => mine.agent?.send(a), m.id);
+      if (m.type === 'ask' && session === mine && !mine.dead) denyStray((a) => mine.agent?.send(a), m.id);
       return;
     }
     if (m.type === 'ask') {
@@ -206,11 +206,13 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
   async function begin(t, use, folder, resume, auto) {
     const mine = { agent: null, key: JSON.stringify([use, folder, auto]), door: null, dead: false, words: '', ending: null };
     let settle; const ready = new Promise((ok) => { settle = ok; });
-    t.startSettle = (v) => { const s = t.startSettle; if (!s) return; t.startSettle = null; settle(v); };
+    let stopNo; const stopping = new Promise((_, no) => { stopNo = no; }); stopping.catch(() => {});     // also when nothing is waiting on it
+    t.startSettle = (v) => { const s = t.startSettle; if (!s) return; t.startSettle = null; settle(v); stopNo?.(new Error(v || 'Stopped.')); };
     t.startTimer = setTimeout(() => t.startSettle?.(`${nameOf(use)} took too long to start.`), startMs);
     let withHands = null;
     try {
-      await hands.connect();
+      const hc = hands.connect(); hc.catch(() => {});          // a late resolve/reject must not leak or start anything
+      await Promise.race([hc, stopping]);
       if (t.state === 'stopping') throw new Error('Stopped.');
       mine.door = await openDoor(mine);
       withHands = { command: process.execPath, args: [join(HERE, 'bridge.mjs'), mine.door.path], env: {}, asks: true };
@@ -231,7 +233,7 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     }
     session = mine; t.session = mine;
     const wrong = await ready; clearTimeout(t.startTimer); t.startTimer = null;
-    if (wrong) { await endSession(mine); throw new Error(wrong); }
+    if (wrong) { const ended = endSession(mine); if (t.state !== 'stopping') await ended; throw new Error(wrong); }
     if (t.state === 'stopping') throw new Error('Stopped.');
   }
 
@@ -247,10 +249,10 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
       try {
         if (signal?.aborted) return { undone: 'Stopped.' };
         const want = JSON.stringify([use, folder, auto]);
-        if (session && (fresh || key !== want)) await endSession(session);
+        if (session && (fresh || key !== want)) await Promise.race([endSession(session), over]);      // Stop doesn't wait for a slow close
         if (!session?.agent?.up) {
           const back = session && key === want && !fresh ? session.agent?.id : null;
-          if (session) await endSession(session);
+          if (session) await Promise.race([endSession(session), over]);
           if (t.state !== 'starting') return await over;          // Stop came while the old one was closing: nothing new is started
           try { send({ type: 'step', label: `Starting ${nameOf(use)}` }); } catch {}
           await begin(t, use, folder, back || undefined, auto);

@@ -88,3 +88,58 @@ test('Stop while the old session is still closing: over at once, and nothing new
   const c = new AbortController(), next = s.go('b', { use: 'codex', signal: c.signal }); await nap(10); c.abort();
   assert.deepEqual(await Promise.race([next, nap(400).then(() => 'still waiting')]), { undone: 'Stopped.' }); assert.equal(s.made.length, 1); await s.brain.close();
 });
+
+test('Stop while hands.connect() hangs settles at once; late connect starts nothing; next turn works', async () => {
+  let free, n = 0, made = 0;
+  const hands = { ...fakeHands(), connect() { n++; if (n === 1) return new Promise((r) => { free = r; }); return Promise.resolve({ tools: [], instructions: '' }); } };
+  const brain = createBrain({ hands, make: (use, o) => { made++; const a = { up: false, id: 's1', say() { setTimeout(() => o.onMessage({ type: 'reply', text: 'ok' })); return true; }, send() { return true; }, close() { a.up = false; } }; setTimeout(() => { a.up = true; o.onChange(true); }, 0); return a; } });
+  const c = new AbortController(), p = brain.turn({ use: 'claude', folder: '/w', text: 'x', send() {}, signal: c.signal });
+  await nap(20); c.abort();
+  assert.deepEqual(await Promise.race([p, nap(200).then(() => 'hung')]), { undone: 'Stopped.' });
+  assert.equal(made, 0);
+  free({ tools: [], instructions: '' }); await nap(40);
+  assert.equal(made, 0);
+  assert.deepEqual(await brain.turn({ use: 'claude', folder: '/w', text: 'y', send() {} }), { text: 'ok' });
+  await brain.close();
+});
+
+test('a close() that hangs does not block the next turn', async () => {
+  let makeN = 0;
+  const brain = createBrain({ hands: fakeHands(), stopMs: 30, make: (use, o) => { makeN++; const n = makeN; const a = { up: false, id: 's'+n, say() { setTimeout(() => o.onMessage({ type: 'reply', text: 'ok' })); return true; }, send() { return true; }, close() { if (n === 1) return new Promise(() => {}); a.up = false; } }; setTimeout(() => { a.up = true; o.onChange(true); }, 0); return a; } });
+  assert.deepEqual(await brain.turn({ use: 'claude', folder: '/w', text: 'a', send() {} }), { text: 'ok' });
+  const r2 = await Promise.race([brain.turn({ use: 'claude', folder: '/x', text: 'b', send() {} }), nap(400).then(() => 'hung')]);
+  assert.deepEqual(r2, { text: 'ok' });
+  await brain.close();
+});
+
+test('a reply before anything was said is not taken for the answer', async () => {
+  const brain = createBrain({ hands: fakeHands(), startMs: 500, make: (use, o) => {
+    const a = { up: false, id: 's1', say() { setTimeout(() => o.onMessage({ type: 'reply', text: 'real' }), 10); return true; }, send() { return true; }, close() { a.up = false; } };
+    setTimeout(() => { o.onMessage({ type: 'reply', text: 'early' }); a.up = true; o.onChange(true); }, 10);
+    return a;
+  } });
+  const r = await Promise.race([brain.turn({ use: 'claude', folder: '/w', text: 'hi', send() {} }), nap(600).then(() => 'hung')]);
+  assert.deepEqual(r, { text: 'real' });
+  await brain.close();
+});
+
+test('an ask emitted synchronously after reply is denied', async () => {
+  let agent; const brain = createBrain({ hands: fakeHands(), make: (use, o) => {
+    agent = { up: false, id: 's1', sent: [], say() { o.onMessage({ type: 'reply', text: 'done' }); o.onMessage({ type: 'ask', id: 'q1', text: 'May I?' }); return true; }, send(m) { agent.sent.push(m); return true; }, close() { agent.up = false; } };
+    setTimeout(() => { agent.up = true; o.onChange(true); }, 0); return agent;
+  } });
+  const r = await brain.turn({ use: 'claude', folder: '/w', text: 'hi', send() {} });
+  assert.deepEqual(r, { text: 'done' });
+  assert.deepEqual(agent.sent, [{ type: 'answer', id: 'q1', allow: false }]);
+  await brain.close();
+});
+
+test('Stop does not wait for a close that hangs, on a switch or while starting', async () => {
+  let n = 0;
+  const brain = createBrain({ hands: fakeHands(), stopMs: 5000, make: (use, o) => { const mine = ++n; const a = { up: false, id: 's' + n, say() { setTimeout(() => o.onMessage({ type: 'reply', text: 'ok' })); return true; }, send() { return true; }, close: () => new Promise(() => {}) }; if (mine === 1) setTimeout(() => { a.up = true; o.onChange(true); }, 0); return a; } });
+  await brain.turn({ use: 'claude', folder: '/w', text: 'a', send() {} });
+  for (const folder of ['/x', '/y']) {       // /x: stopped while the old one closes; /y: stopped while the new one starts
+    const c = new AbortController(), p = brain.turn({ use: 'claude', folder, text: 'b', send() {}, signal: c.signal }); await nap(30); c.abort();
+    assert.deepEqual(await Promise.race([p, nap(500).then(() => 'hung')]), { undone: 'Stopped.' });
+  }
+});
