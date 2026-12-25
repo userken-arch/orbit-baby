@@ -50,6 +50,10 @@ Stop interrupts it. The conversation goes on until you type `/new`, put it away 
 not to ask, asks nothing here either. All of them use Orbit's one fastagent, through `harness/bridge.mjs`, with the checks of `guard.mjs` in front, and only
 while a turn runs. How a harness is written: [harness/README.md](harness/README.md).
 
+**Ask me or Auto** (Claude Code and Codex, in the same Model view). Ask me is the default. In Auto the agent's own safety check decides instead of you;
+fastagent still asks before the screen steps it sees as risky. Each step an agent takes is written to `~/.local/state/orbit-baby/activity.jsonl` with who let
+it through; `/log` shows the last 20. An agent that can run commands could edit that file, so it is for reviewing, not proof.
+
 ## Run
 
 ```bash

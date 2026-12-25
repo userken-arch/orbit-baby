@@ -61,11 +61,12 @@ export function question(tool, input = {}, { blockedPath, cwd } = {}) {
 
 // trusted: also load the folder's own settings and CLAUDE.md. They can hold hooks, which run without asking, so it is for folders the person trusts.
 // hands.asks: Orbit shows fastagent's own questions, so Claude Code needn't ask a second time for the steps in ASKS_ITSELF. Off unless given.
-export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, model, env = process.env, stopMs = 10_000,
+export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, auto = false, model, env = process.env, stopMs = 10_000,
   claude = findClaude({ env }), load = () => import('@anthropic-ai/claude-agent-sdk') }) {
   if (!isAbsolute(cwd || '') || !isDir(cwd)) throw new Error('Claude Code needs a folder to work in, and that one isn\'t there.');
   const sent = new Set();        // our messages that no result has answered yet, by uuid
   let q = null, up = false, closed = false, id = resume || null, busy = false, stopping = false, held = null, timer = null;
+  const uses = new Map(), decided = new Map();      // for the activity log: each tool call, and who let it through
   const asks = new Map(), inbox = []; let wake = null, shown = null;        // asks: in the order they came; the panel has room for one
 
   const reply = (text) => { clearTimeout(timer); held = null; busy = stopping = false; onMessage({ type: 'reply', text }); };
@@ -81,16 +82,16 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
 
   async function* words() { for (;;) { while (inbox.length) yield inbox.shift(); if (closed) return; await new Promise((r) => { wake = r; }); } }
 
-  function canUseTool(tool, input, { signal, blockedPath } = {}) {
+  function canUseTool(tool, input, { signal, blockedPath, toolUseID } = {}) {
     if (closed || stopping || !busy || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });   // no turn of ours is running: nothing is allowed
-    if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return decided.set(toolUseID, 'rule'), Promise.resolve({ behavior: 'allow', updatedInput: input });
     const text = question(tool, input, { blockedPath, cwd });
-    if (text === null) { onMessage({ type: 'progress', text: `Claude asked to use ${line(hand(tool) || tool)} with more than can be shown whole, so the answer was no.` }); return Promise.resolve({ behavior: 'deny', message: TOO_LONG }); }
+    if (text === null) { decided.set(toolUseID, 'refused'); onMessage({ type: 'progress', text: `Claude asked to use ${line(hand(tool) || tool)} with more than can be shown whole, so the answer was no.` }); return Promise.resolve({ behavior: 'deny', message: TOO_LONG }); }
     let frozen = input; try { frozen = structuredClone(input); } catch { try { frozen = JSON.parse(JSON.stringify(input)); } catch {} }   // what is allowed is what was shown, even if the caller mutates its object
     return new Promise((ok) => {
       const key = randomUUID();
       const gone = () => settle(key, false);
-      asks.set(key, { text, answer: (allow) => { signal?.removeEventListener('abort', gone); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: DENIED }); } });
+      asks.set(key, { text, answer: (allow) => { signal?.removeEventListener('abort', gone); decided.set(toolUseID, allow === true ? 'you' : 'refused'); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: DENIED }); } });
       signal?.addEventListener('abort', gone, { once: true });
       next();
     });
@@ -100,11 +101,17 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     if (m.session_id) id = m.session_id;
     if (m.type === 'system' && m.subtype === 'init') {
       // Asked for below. If it isn't so, the person wouldn't be asked, so this session must not go on.
-      if (m.permissionMode !== 'default') throw new Error('Claude Code didn\'t start in the mode that asks you first, so Orbit closed it.');
+      if (m.permissionMode !== (auto ? 'auto' : 'default')) throw new Error(auto ? 'Claude Code wouldn\'t start in auto mode, so Orbit closed it. Switch to “Ask me” in the Model view.' : 'Claude Code didn\'t start in the mode that asks you first, so Orbit closed it.');
       for (const s of m.mcp_servers || []) if (s.name === HANDS && s.status === 'failed') onMessage({ type: 'status', text: 'fastagent didn\'t start, so Claude can\'t use the screen' });
       // A turn of its own (something it had left running has finished): nobody is watching and there is no Stop on the orb, so it doesn't run.
       if (stopping || !busy) interrupt();
       return;
+    }
+    if (m.type === 'system' && m.subtype === 'permission_denied') return void decided.set(m.tool_use_id, 'refused');
+    if (m.type === 'assistant') for (const b of m.message?.content || []) if (b.type === 'tool_use') uses.set(b.id, b.name === 'Bash' ? `Running ${b.input?.command}` : doing(b.name, b.input));      // the log keeps more of a command than the status shows
+    if (m.type === 'user') for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
+      if (b.type !== 'tool_result' || !uses.has(b.tool_use_id)) continue;
+      onMessage({ type: 'did', what: uses.get(b.tool_use_id), by: decided.get(b.tool_use_id) ?? (auto ? 'auto' : 'rule') }); uses.delete(b.tool_use_id); decided.delete(b.tool_use_id);
     }
     if (m.type === 'assistant' && !m.parent_tool_use_id) {
       for (const b of m.message?.content || []) {
@@ -137,7 +144,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     const here = desktop(env);
     q = sdk.query({ prompt: words(), options: {
       cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
-      permissionMode: 'default', permissionPrompts: 'host',
+      permissionMode: auto ? 'auto' : 'default', permissionPrompts: 'host',
       settingSources: trusted ? ['user', 'project', 'local'] : ['user'],
       systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint ? { append: here.hint } : {}) },
       allowedTools: here.allow,

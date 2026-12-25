@@ -117,7 +117,7 @@ pub fn answer(q: &Question, allow: bool) -> Receiver<bool> {
 
 /// Who Orbit thinks with: a model, or a harness (`used` by its short name, in `folder`). `key`: there is a model. `fixed`: a setting Orbit was started with decides which.
 #[derive(Clone, Default, Debug)]
-pub struct Model { pub harnesses: Vec<(String, String)>, pub used: String, pub harness: String, pub folder: String, pub key: bool, pub ready: bool, pub name: String, pub base: String, pub wrong: String, pub fixed: bool }
+pub struct Model { pub harnesses: Vec<(String, String)>, pub used: String, pub harness: String, pub folder: String, pub key: bool, pub ready: bool, pub name: String, pub base: String, pub wrong: String, pub fixed: bool, pub autos: Vec<String>, pub auto: bool }
 /// The whole of a short answer.
 fn whole(mut c: TcpStream) -> Result<(bool, Value), String> {
     c.set_read_timeout(Some(Duration::from_secs(12))).map_err(|e| e.to_string())?; let mut all = vec![]; c.read_to_end(&mut all).map_err(|_| "Orbit's server didn't answer.")?;
@@ -127,14 +127,14 @@ fn whole(mut c: TcpStream) -> Result<(bool, Value), String> {
 pub fn model() -> Receiver<Option<Model>> {
     let (say, hear) = channel(); thread::spawn(move || { let got = || -> Result<Model, String> {
         let mut c = call("GET /api/health")?; write!(c, "\r\n").map_err(|e| e.to_string())?; let v = whole(c)?.1; let t = |k: &str| v[k].as_str().unwrap_or("").to_owned();
-        let harnesses = v["harnesses"].as_array().into_iter().flatten().filter_map(|h| Some((h["id"].as_str()?.to_owned(), h["name"].as_str()?.to_owned()))).collect(); let key = v["key"] == true;
-        Ok(Model { harnesses, used: t("use"), harness: t("harness"), folder: t("folder"), key, ready: key || !t("use").is_empty(), name: t("model"), base: t("baseUrl"), wrong: t("error"), fixed: v["fixed"].is_string() })
+        let harnesses = v["harnesses"].as_array().into_iter().flatten().filter_map(|h| Some((h["id"].as_str()?.to_owned(), h["name"].as_str()?.to_owned()))).collect(); let key = v["key"] == true; let autos = v["autos"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.to_owned())).collect();
+        Ok(Model { harnesses, used: t("use"), harness: t("harness"), folder: t("folder"), key, ready: key || !t("use").is_empty(), name: t("model"), base: t("baseUrl"), wrong: t("error"), fixed: v["fixed"].is_string(), autos, auto: v["auto"] == true })
     }; let _ = say.send(got().ok()); }); hear
 }
 /// Keeps a key, or a server of one's own. Gives a remark to show, if any; or what is wrong, and then nothing was changed.
 pub fn keep(key: &str, base: &str, model: &str) -> Receiver<Result<String, String>> { put("/api/model", json!({ "key": key, "baseUrl": base, "model": model })) }
 /// The same for who answers: a harness in a folder, or "key" for the model there already is.
-pub fn behind(used: &str, folder: &str) -> Receiver<Result<String, String>> { put("/api/brain", json!({ "use": used, "folder": folder })) }
+pub fn behind(used: &str, folder: &str, auto: bool) -> Receiver<Result<String, String>> { put("/api/brain", json!({ "use": used, "folder": folder, "auto": auto })) }
 fn put(path: &'static str, body: Value) -> Receiver<Result<String, String>> {
     let (say, hear) = channel(); let body = body.to_string();
     thread::spawn(move || { let r = post(path, &body).and_then(whole).and_then(|(ok, v)| if ok { Ok(v["note"].as_str().unwrap_or("").into()) } else { Err(v["error"].as_str().unwrap_or("It couldn't be saved.").into()) }); let _ = say.send(r); }); hear

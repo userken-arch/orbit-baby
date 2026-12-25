@@ -94,6 +94,13 @@ test('playing is checked only when asked for, and nothing is done again after a 
   assert.equal(sends, 1); assert.equal(out.status, 'done'); assert.match(out.summary, /couldn't confirm/);
 });
 
+test('runAgent: Stop before a done is stopped, not done', async () => {
+  const { runAgent } = await import('../agent.mjs'); const stop = new AbortController();
+  const hands = { connect: async () => ({ tools: [], instructions: '' }), call: async () => ({ ok: true, text: '' }) };
+  const brain = { converse: () => ({ usage: {}, say() {}, results() {}, next: async () => { stop.abort(); return { calls: [{ id: '1', name: 'done', args: { summary: 'Played.' } }] }; } }) };
+  assert.equal((await runAgent({ goal: 'play it', hands, brain, signal: stop.signal, onStep() {} })).status, 'stopped');
+});
+
 test('describeCall writes status lines from the call', async () => {
   const { describeCall } = await import('../agent.mjs');
   const el = new Map([[16, 'Willy Paul & JZyNo - KUU KUU (Official Lyric Video)']]);

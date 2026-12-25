@@ -91,7 +91,7 @@ export function readAsk(method, p, item, { cwd, hands } = {}) {
 }
 
 // ------------------------------------------------------------------ the session
-export function createCodex({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, command = 'codex', args = ['app-server'], env = process.env, startMs = 30_000, stopMs = 10_000 }) {
+export function createCodex({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, auto = false, command = 'codex', args = ['app-server'], env = process.env, startMs = 30_000, stopMs = 10_000 }) {
   if (!cwd) throw new TypeError('createCodex needs the folder to work in (cwd)');
   let proc = null, up = false, thread = null, id = resume || null, tighter = {}, ended = false, seq = 0;
   let turn = null;                    // { id, held, stopping, early, over }: held is its last message, early what was said before its id came
@@ -107,6 +107,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     write({ id: n, method, params });
   });
   const tell = (type, text) => onMessage({ type, text });
+  const reviewer = auto ? 'auto_review' : 'user', answered = new Map();        // answered: item id → who let it through, for the activity log
 
   // ---- questions
   function next() {
@@ -116,6 +117,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   function settle(a, result) {        // result: what Codex gets; nothing when it closed the question itself
     asks = asks.filter((x) => x !== a);
     if (result) write({ id: a.rpc, result });
+    if (result && a.p.itemId) answered.set(a.p.itemId, result === a.yes ? 'you' : 'refused');
     if (shown === a) { shown = null; onMessage({ type: 'ask_closed', id: a.id }); }
   }
   const settleAll = () => { const all = asks; asks = []; for (const a of all) settle(a, a.stop); };
@@ -149,7 +151,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   const input = (texts) => [{ type: 'text', text: texts.join('\n\n'), text_elements: [] }];
   function begin(texts) {
     const t = turn = { id: null, held: null, stopping: false, early: [], over: false };
-    request('turn/start', { threadId: thread, input: input(texts), approvalsReviewer: 'user', ...tighter })
+    request('turn/start', { threadId: thread, input: input(texts), approvalsReviewer: reviewer, ...tighter })
       .then((r) => started(t, r.turn.id), (e) => finish(t, trouble(e)));
   }
   function started(t, turnId) {
@@ -193,6 +195,9 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     if (p?.threadId !== thread) return;                       // a helper agent's own thread: only its questions are for the person
     if (method === 'turn/started') { turn ??= { id: null, held: null, stopping: false, early: [], over: false }; return started(turn, p.turn.id); }
     const t = turn; if (!t) return;
+    if (method === 'item/completed' && /^(commandExecution|fileChange|mcpToolCall)$/.test(p.item.type)) {
+      onMessage({ type: 'did', what: p.item.type === 'commandExecution' ? `Running ${inner(p.item.command)}` : statusOf(p.item), by: p.item.status === 'declined' ? 'refused' : answered.get(p.item.id) ?? (auto ? 'auto' : 'rule') }); answered.delete(p.item.id);
+    }
     if (method === 'item/started') { const s = statusOf(p.item); if (s) { lay(t); if (!t.stopping) tell('status', s); } }
     else if (method === 'item/completed' && p.item.type === 'agentMessage') {
       const said = [p.item.text, ...(p.item.questions || []).map((q) => `${q.title}${q.options?.length ? ` (${q.options.join(' / ')})` : ''}`)].filter(Boolean).join('\n');
@@ -234,7 +239,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     write({ method: 'initialized' });
     const who = await r('account/read', {});
     if (!who.account && who.requiresOpenaiAuth) return end(SIGN_IN);
-    const set = { cwd, approvalsReviewer: 'user', ...(hands ? { config: { [`mcp_servers.${HANDS}`]: { command: hands.command, args: hands.args || [], tool_timeout_sec: HANDS_WAIT_S, startup_timeout_sec: 30,
+    const set = { cwd, approvalsReviewer: reviewer, ...(hands ? { config: { [`mcp_servers.${HANDS}`]: { command: hands.command, args: hands.args || [], tool_timeout_sec: HANDS_WAIT_S, startup_timeout_sec: 30,
       env: Object.fromEntries(Object.entries(hands.env || {}).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)])), env_vars: SCREEN.filter((k) => env[k] && !(k in (hands.env || {}))) } } } : {}) };
     let s;
     if (resume) { try { s = await r('thread/resume', { threadId: resume, excludeTurns: true, ...set }); } catch (e) { log(`codex: resume failed: ${e.message}`); return end("Codex couldn't open that earlier session: it is gone, or open somewhere else. Start a new one instead."); } }

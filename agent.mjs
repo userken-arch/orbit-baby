@@ -120,6 +120,7 @@ export async function runAgent({ goal, hands, brain, capture, signal, onStep, co
       const checked = await checkDone(goal, hands, { app: lastApp, signal });
       const { unverified, page } = checked.problem && (sent || SENDS.test(goal)) ? { unverified: 'what is playing' } : checked, problem = sent || SENDS.test(goal) ? undefined : checked.problem;
       timing.push({ step, tool: name, think, act: now() - asked - think });
+      if (signal.aborted) return end(stopped);      // Stop while it was being checked, or just before
       if (!problem) {
         onStep({ i: step, label: unverified ? 'Done (not confirmed)' : 'Done', tool: name, ok: true });
         return end({ status: 'done', summary: unverified ? `${args.summary || 'Done.'} (I couldn't confirm ${unverified}.)` : args.summary, unverified: Boolean(unverified) });

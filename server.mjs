@@ -23,12 +23,13 @@ import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
 import { runAgent } from './agent.mjs';
 import { createMcp } from './mcp.mjs';
-import { fastagentServer } from './fastagent.mjs';
+import { browserBase, fastagentServer } from './fastagent.mjs';
 import { makeBrain, pickProvider, savedModel, setByEnv } from './brain.mjs';
 import { saveModel } from './setup.mjs';
 import { createHands } from './hands.mjs';
 import { askingFirst, guarded } from './guard.mjs';
-import { chosen, choose, createBrain, installed, nameOf } from './harness/index.mjs';
+import { autos, chosen, choose, createBrain, installed, nameOf } from './harness/index.mjs';
+import { createLog } from './harness/log.mjs';
 import { createChatLink } from './chatlink.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -522,7 +523,7 @@ const LAYER_SHELL_GI = LAYER_SHELL_LIB && existsSync(join(dirname(LAYER_SHELL_LI
 const CAPTURE_MAX_W = 1280;
 
 // The browser fastagent works in: yours, started with the debug port.
-const CDP_BASE = process.env.ORBIT_BABY_CDP_BASE || 'http://127.0.0.1:9222';
+const CDP_BASE = browserBase();
 
 // mode: 'idle' = small dimmed pill that never takes focus; 'open' = expanded, focused, sees your window.
 export const state = { mode: 'idle', prev: null, capture: null, task: null, proc: null,
@@ -771,7 +772,13 @@ const mine = () => (ownHands ??= createHands({ cdpBase: CDP_BASE }));
 process.on('exit', () => ownHands?.close());
 // ---- A harness behind the orb (harness/): the person's words go to Claude Code, Codex, ..., and it comes back like a task of our own ----
 let harness = null, wantFresh = false;
-export async function askHarness({ use, folder, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine() }))) {
+const activity = createLog();
+const WHO = { you: 'you allowed it', refused: 'refused', rule: 'allowed by a rule', auto: 'Auto allowed it' };
+export async function askHarness({ use, folder, auto = false, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine(), record: (e) => activity.add(e) }))) {
+  if (text === '/log') {
+    const lines = activity.recent(20).map((e) => `- ${new Date(e.at).toLocaleTimeString()} · ${e.agent} · ${WHO[e.by] || e.by}: ${e.what.replace(/[`*_\[\]<>]/g, '\\$&')}`);
+    send({ type: 'delta', text: lines.length ? lines.join('\n') : 'Nothing has been logged yet.' }); return send({ type: 'done', model: 'Activity' });
+  }
   wantFresh ||= !!fresh;
   if (!text) { send({ type: 'delta', text: `Your next message starts a new conversation with ${nameOf(use)}.` }); return send({ type: 'done', model: nameOf(use) }); }
   const before = lastAct; let over; lastAct = new Promise((ok) => { over = ok; }); await before;       // it shares the screen with our own tasks
@@ -779,7 +786,7 @@ export async function askHarness({ use, folder, text, fresh, send, signal }, bra
     if (signal.aborted) return;
     send({ type: 'handoff', goal: text });
     const anew = wantFresh; wantFresh = false;
-    const out = await brainOf().turn({ use, folder, text, fresh: anew, send: (e) => { if (!signal.aborted) send(e); }, signal });
+    const out = await brainOf().turn({ use, folder, auto, text, fresh: anew, send: (e) => { if (!signal.aborted) send(e); }, signal });
     if (signal.aborted) return;
     if (out.undone) return send({ type: 'undone', message: out.undone });
     send({ type: 'delta', text: out.text }); send({ type: 'done', model: nameOf(use) });
@@ -956,7 +963,7 @@ export function createApp({ token = '' } = {}) {
         let p = null, why = null; try { p = pickProvider(); } catch (e) { why = e.message; }
         return json(res, 200, { ok: true, edition: state.claude.up ? 'claude' : p ? 'standalone' : 'none', provider: p?.name || null, model: p?.model || null, key: Boolean(p), error: why || undefined,
           // Only for the program in app/: what to put in the fields when the person wants to change it. Never the key.
-          ...(token ? { harnesses: installed(), ...(chosen() || {}), harness: nameOf(chosen()?.use) || undefined, fixed: setByEnv() || undefined, baseUrl: (!setByEnv() && savedModel()?.baseUrl) || undefined } : {}) });
+          ...(token ? { harnesses: installed(), ...(chosen() || {}), autos: autos(), harness: nameOf(chosen()?.use) || undefined, fixed: setByEnv() || undefined, baseUrl: (!setByEnv() && savedModel()?.baseUrl) || undefined } : {}) });
       }
       if (token && url.pathname === '/api/model' && req.method === 'POST') {
         const b = JSON.parse(await readBody(req) || '{}');

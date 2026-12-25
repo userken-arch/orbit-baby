@@ -99,3 +99,13 @@ test('a question shows everything, also what tries to hide', () => {
 });
 test('nothing in a question is pushed out of sight', () => { const q = question('Bash', { command: `ls${'\n'.repeat(300)}${' '.repeat(500)}rm -rf ~\u{e0041}\u3164` }); assert.ok(q.split('\n').length < 8, q); assert.match(q, /empty lines/); assert.match(q, /rm -rf ~\\u\{e0041\}\\u\{3164\}/); });
 test("Orbit's own key doesn't go along", () => assert.deepEqual(cleanEnv({ ORBIT_BABY_API_KEY: 'k', CLAUDECODE: '1', FASTAGENT_CHAT: '1', HOME: '/h' }), { HOME: '/h' }));
+
+test('auto mode: asked for, insisted on, and every tool call is logged with who let it through', async () => {
+  const s = await start({ auto: true }); assert.equal(s.options.permissionMode, 'auto');
+  s.h.say('x'); await s.push({ ...init, permissionMode: 'auto' });
+  await s.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'mkdir x' } }, { type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'rm -rf y' } }] } });
+  await s.push({ type: 'system', subtype: 'permission_denied', tool_use_id: 'b' });
+  await s.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a' }, { type: 'tool_result', tool_use_id: 'b', is_error: true }] } });
+  assert.deepEqual(s.out.filter((m) => m.type === 'did').map((m) => [m.what, m.by]), [['Running mkdir x', 'auto'], ['Running rm -rf y', 'refused']]);
+  s.h.close();
+});

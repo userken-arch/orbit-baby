@@ -30,11 +30,12 @@ export function guarded(call, ask = null) {
       const url = webAddress(args.url);
       return url ? call(name, { ...args, url }, o) : no('Not opened: only http and https addresses can be opened.');
     }
-    if (name === 'type' && /^(javascript|data|vbscript):/i.test(String(args.text ?? '').replace(/[\s\p{Cc}]/gu, ''))) return no("Not typed: that text could run as a script in an address bar.");
+    if (name === 'type' && /^(javascript|data|vbscript):/i.test(String(args.text ?? '').replace(/[\s\p{Cc}\p{Cf}]/gu, ''))) return no("Not typed: that text could run as a script in an address bar.");
     if (name === 'type' && args.app) {
-      const t = String(args.text ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
-      if (LOCAL.test(t)) return no("Not typed: in a browser's address bar that would open something on this computer or in the browser itself.");
-      if (!/\s/.test(t) && GOES.test(t)) return address(name, args, o, t);
+      // Line by line: in an address bar the first newline sends what stands before it.
+      const raw = String(args.text ?? ''), lines = raw.replace(/\p{Cf}/gu, '').split(/[\r\n\u2028\u2029]+/).map((l) => l.replace(/\p{Cc}/gu, '').trim());
+      if (lines.some((l) => LOCAL.test(l))) return no("Not typed: in a browser's address bar that would open something on this computer or in the browser itself.");
+      if (lines.some((l) => !/\s/.test(l) && GOES.test(l))) return address(name, args, o, raw);
     }
     if (name === 'fill_form' && Array.isArray(args.fields) && args.fields.some((f) => f?.files != null)) return attach(args, o);
     return call(name, args, o);
@@ -42,7 +43,8 @@ export function guarded(call, ask = null) {
   async function address(name, args, o, t) {
     if (!ask) return no("Not typed: that is an address. Use the open tool for web pages.");
     const text = `May I type this address into ${args.app}?\n${t}`;
-    if (text.length > MOST || UNREADABLE.test(text.replace('\n', ''))) return no('Not typed: that address is too long or can\'t be shown whole.');
+    // Shown as it will be typed, so what can't be shown isn't typed.
+    if (text.length > MAX_ASK || UNREADABLE.test(text.replace(/\n/g, ''))) return no('Not typed: that address is too long or can\'t be shown whole.');
     const said = await ask(text, o.signal);
     if (said === 'deny') return no('The person did not allow that address.', 'person_denied');
     if (said !== 'allow') return no('No answer from the person, so it was not typed.', said === 'cancelled' ? 'cancelled' : 'no_answer');

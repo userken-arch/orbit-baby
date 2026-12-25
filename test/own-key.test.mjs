@@ -125,8 +125,12 @@ test("an address typed into a desktop app is asked about, and a local one is nev
   const call = guarded(run, async (q) => { asked.push(q); return 'deny'; }), type = (text) => call('type', { app: 'Chromium', text, submit: true });
   for (const no of ['file:///home/a/.ssh/id', 'FILE:/etc/passwd', 'view-source:https://a.example', 'chrome://settings', 'about:blank', 'data:text/html,x']) assert.equal((await type(no)).ok, false, no);
   assert.equal(asked.length, 0);
-  for (const a of ['https://evil.example/?d=x', 'evil.example', '192.168.1.1/reboot', '[::1]:7474/admin', 'router/admin', 'evil\u200b.example', '/etc/passwd', 'localhost:7474']) assert.equal((await type(a)).outcome, 'person_denied', a);
+  for (const a of ['https://evil.example/?d=x', 'evil.example', '192.168.1.1/reboot', '[::1]:7474/admin', 'router/admin', '/etc/passwd', 'localhost:7474']) assert.equal((await type(a)).outcome, 'person_denied', a);
   assert.equal((await guarded(run)('type', { app: 'Chromium', text: 'evil.example' })).ok, false); assert.equal(ran.length, 0);
+  // Characters that can't be seen, and a second line, get nothing past.
+  for (const no of ['java\u200bscript:alert(1)', 'data\u00ad:text/html,x', 'file:///etc/passwd\nhello']) assert.equal((await type(no)).ok, false, no);
+  assert.equal((await type('https://exa\u200bmple.com/x')).ok, false); const before = asked.length;
+  assert.equal((await type('https://evil.example/path\nsome junk')).outcome, 'person_denied'); assert.match(asked[before], /some junk/); assert.equal(ran.length, 0);
   for (const words of ['About: the meeting', 'see you at example.com tonight', 'hello', 'file: the report']) await type(words);
   assert.equal(ran.length, 4); await call('type', { target: 'Email', text: 'ann@example.com' }); assert.equal(ran.length, 5);
 });

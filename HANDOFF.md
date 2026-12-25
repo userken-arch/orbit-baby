@@ -12,6 +12,10 @@ Branch `prototype`, committed locally, not pushed. Includes another session's `h
 - Seen by another session in a long live run (observations, causes unconfirmed, some likely fastagent's): window screenshots often fail on the first try (os error 11);
   browser full screen sometimes refused; `look` misses some controls (Google Takeout's dropdowns and dialog checkboxes); long silences in slow tasks; a Windows VM window may have disturbed the mouse.
 
+Drafts from other models, **not applied**, in `~/.cache/orbit-baby-ideas/muse-2026-12-25/iceman/`:
+- `installer/`: install.sh, uninstall.sh and a fixed list of places for server.mjs. The Rust part was never compiled, and it still looks in the current folder, which must go first.
+- `router/`: the model decides between answering and acting. It drops web search for own-key questions, and clicks and typing still don't ask.
+
 ---
 
 # Handoff: Orbit gets its brains (25 December 2026)

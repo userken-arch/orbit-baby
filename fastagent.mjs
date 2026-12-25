@@ -5,7 +5,8 @@
 //   2. `fa` on PATH
 //   3. a checkout next to Orbit's own folder (../fastagent)
 // A setting that points at nothing is an error, not a reason to quietly use another copy.
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { accessSync, constants, existsSync, statSync, readFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NOT_PASSED_ON } from './guard.mjs';
@@ -45,4 +46,11 @@ export function findFastagent({ env = process.env, platform = process.platform, 
 // What createMcp needs. Looked up at each start, so installing or building fa needs no restart of Orbit.
 // FASTAGENT_CHAT off: in Claude mode fastagent starts Orbit with it on, and a second `fa mcp` that inherited it
 // would take the chat socket from Claude Code's, leaving the panel talking to itself.
+// The browser to work in: what Orbit was started with, then what the person told fastagent (CDP_BASE, or "browser" in its settings),
+// and only then the usual port of a browser they started themselves. fastagent's own last resort is another port.
+export function browserBase(env = process.env, home = homedir(), platform = process.platform) {
+  const folder = platform === 'win32' ? env.APPDATA : env.XDG_CONFIG_HOME || join(home, '.config');
+  let set = null; try { set = JSON.parse(readFileSync(join(folder, 'fastagent', 'settings.json'), 'utf8')).browser; } catch {}
+  return env.ORBIT_BABY_CDP_BASE || env.CDP_BASE || (typeof set === 'string' && set) || 'http://127.0.0.1:9222';
+}
 export const fastagentServer = (cdpBase) => ({ command: findFastagent, env: { CDP_BASE: cdpBase, FASTAGENT_CHAT: '0', ...NOT_PASSED_ON } });

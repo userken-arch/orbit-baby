@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createClaude, findClaude } from './claude.mjs';
 import { createCodex } from './codex.mjs';
+import { summary } from './log.mjs';
 import { AGENTS, createAcp } from './acp.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), WIN = process.platform === 'win32';
@@ -27,20 +28,27 @@ export const installed = (o) => Object.entries(HARNESSES).filter(([, h]) => h.fi
 
 // ------------------------------------------------------------------ the person's choice, in ~/.config/orbit-baby/brain.json
 const file = (env, home) => join(env.XDG_CONFIG_HOME || join(home, '.config'), 'orbit-baby', 'brain.json');
-// → { use, folder }, or null: Orbit's own loop, with the person's key.
-export function chosen({ env = process.env, home = homedir() } = {}) {
-  try { const c = JSON.parse(readFileSync(file(env, home), 'utf8')); return nameOf(c?.use) && isAbsolute(c.folder || '') ? { use: c.use, folder: c.folder } : null; } catch { return null; }
+// Auto: the agent's own safety check decides instead of the person. Only for agents that have one; kept for each agent.
+export const CAN_AUTO = ['claude', 'codex'];
+export function autos({ env = process.env, home = homedir() } = {}) {
+  try { const a = JSON.parse(readFileSync(file(env, home), 'utf8')).autos; return Array.isArray(a) ? a.filter((x) => CAN_AUTO.includes(x)) : []; } catch { return []; }
 }
-export function choose({ use, folder = '' } = {}, { env = process.env, home = homedir() } = {}) {
+// → { use, folder, auto }, or null: Orbit's own loop, with the person's key.
+export function chosen({ env = process.env, home = homedir() } = {}) {
+  try { const c = JSON.parse(readFileSync(file(env, home), 'utf8')); return nameOf(c?.use) && isAbsolute(c.folder || '') ? { use: c.use, folder: c.folder, ...(autos({ env, home }).includes(c.use) ? { auto: true } : {}) } : null; } catch { return null; }
+}
+export function choose({ use, folder = '', auto } = {}, { env = process.env, home = homedir() } = {}) {
+  const kept = new Set(autos({ env, home })); if (CAN_AUTO.includes(use) && typeof auto === 'boolean') kept[auto ? 'add' : 'delete'](use);
+  const also = kept.size ? { autos: [...kept] } : {};
   const f = file(env, home), keep = (o) => { mkdirSync(dirname(f), { recursive: true, mode: 0o700 }); const part = `${f}.${randomBytes(4).toString('hex')}`; writeFileSync(part, JSON.stringify(o, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(part, f); return o; };
-  if (use === 'key') return keep({ use });
+  if (use === 'key') return keep({ use, ...also });
   if (!nameOf(use)) throw new Error("Orbit doesn't know that one.");
   if (!HARNESSES[use].find({ env, home })) throw new Error(`${nameOf(use)} isn't installed on this computer.`);
   folder = String(folder).trim().replace(/^~(?=$|[\\/])/, home);
   if (!folder) throw new Error(`Which folder should ${nameOf(use)} work in? For example ~/Projects/my-app.`);
   if (!isAbsolute(folder)) throw new Error('Give the whole path of the folder, from / or ~ on.');
   let real; try { real = realpathSync(folder); if (!statSync(real).isDirectory()) throw 0; } catch { throw new Error(`There is no folder ${folder}.`); }
-  return keep({ use, folder: real });
+  return keep({ use, folder: real, ...also });
 }
 
 // ------------------------------------------------------------------ Orbit's hands, as an MCP server for the harness
@@ -81,7 +89,7 @@ export function serveHands(line, hands, { allowed }) {
 // One Turn object owns a turn: its state ('starting' → 'running' → 'stopping' → 'settled'), its
 // questions, its timers and its session. One Session object owns an agent and its door. Anything
 // arriving from a session or a turn that is no longer the live one is refused, never routed on.
-export function createBrain({ hands, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {} }) {
+export function createBrain({ hands, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
   let session = null, key = '', active = null, leaving = false;   // session: { agent, key, door, dead, words, ending }
 
   // Each session has a way in of its own, closed with it: what is left of an old one can't use the hands in the next one's turn.
@@ -173,14 +181,15 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
         say: (allow) => { if (mine.dead || session !== mine) return false; try { return mine.agent.send({ type: 'answer', id: m.id, allow: allow === true }); } catch { return false; } } });
       show(t);
     }
+    else if (m.type === 'did') { const e = { agent: nameOf(t.use), mode: t.auto ? 'auto' : 'ask', what: m.what, by: m.by }; t.done.push(e); try { record(e); } catch {} }
     else if (m.type === 'ask_closed') { const q = t.questions.find((x) => x.id === `brain:${m.id}` && !x.settled); if (q) settleQuestion(t, q, false, { notify: false }); }
     else if (m.type === 'reply') {
-      if (t.state === 'running') settleTurn(t, { text: m.text });
+      if (t.state === 'running') settleTurn(t, { text: t.auto && t.done.some((e) => e.by === 'auto' || e.by === 'rule') ? `${m.text}\n\n${summary(t.done)}. Type /log to see them.` : m.text });
       else if (t.state === 'stopping') settleTurn(t, { undone: 'Stopped.' });
       // in 'starting' nothing was dispatched yet: a reply now belongs to no turn of ours
     }
     else if ((m.type === 'status' || m.type === 'progress') && t.state !== 'stopping')
-      try { t.send({ type: 'step', label: String(m.text ?? '').replace(/\s+/g, ' ').slice(0, 200) }); } catch {}
+      try { t.send({ type: 'step', label: `${t.auto ? 'Auto · ' : ''}${String(m.text ?? '').replace(/\s+/g, ' ')}`.slice(0, 200) }); } catch {}
   }
   function changed(mine, up) {
     if (mine.dead || session !== mine) return;
@@ -194,8 +203,8 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     });
   }
 
-  async function begin(t, use, folder, resume) {
-    const mine = { agent: null, key: JSON.stringify([use, folder]), door: null, dead: false, words: '', ending: null };
+  async function begin(t, use, folder, resume, auto) {
+    const mine = { agent: null, key: JSON.stringify([use, folder, auto]), door: null, dead: false, words: '', ending: null };
     let settle; const ready = new Promise((ok) => { settle = ok; });
     t.startSettle = (v) => { const s = t.startSettle; if (!s) return; t.startSettle = null; settle(v); };
     t.startTimer = setTimeout(() => t.startSettle?.(`${nameOf(use)} took too long to start.`), startMs);
@@ -212,7 +221,7 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     }
     if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; mine.door?.close(); throw new Error('Stopped.'); }
     try {
-      mine.agent = make(use, { cwd: folder, resume, log, hands: withHands,
+      mine.agent = make(use, { auto, cwd: folder, resume, log, hands: withHands,
         onMessage: (m) => hear(mine, m), onChange: (up) => changed(mine, up) });
     } catch (e) {                                  // the door was opened for this session only: it goes with the failure
       clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null;
@@ -228,23 +237,23 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
 
   return {
     // → { text } or { undone }. `send` gets step and question events; aborting `signal` is Stop.
-    async turn({ use, folder, text, fresh = false, send, signal }) {
+    async turn({ use, folder, auto = false, text, fresh = false, send, signal }) {
       if (active) throw new Error('One thing at a time.');
       let resolve; const over = new Promise((ok) => { resolve = ok; });
-      const t = active = { use, send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
+      const t = active = { use, auto, done: [], send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
         startSettle: null, startTimer: null, stopTimer: null, resolve };
       const stop = () => onStop(t);
       hands.listen((q) => fromHands(t, q)); signal?.addEventListener('abort', stop, { once: true });
       try {
         if (signal?.aborted) return { undone: 'Stopped.' };
-        const want = JSON.stringify([use, folder]);
+        const want = JSON.stringify([use, folder, auto]);
         if (session && (fresh || key !== want)) await endSession(session);
         if (!session?.agent?.up) {
           const back = session && key === want && !fresh ? session.agent?.id : null;
           if (session) await endSession(session);
           if (t.state !== 'starting') return await over;          // Stop came while the old one was closing: nothing new is started
           try { send({ type: 'step', label: `Starting ${nameOf(use)}` }); } catch {}
-          await begin(t, use, folder, back || undefined);
+          await begin(t, use, folder, back || undefined, auto);
           key = want;
         } else t.session = session;
         if (t.state === 'settled') return await over;

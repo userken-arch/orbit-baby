@@ -109,7 +109,7 @@ impl Doing {
     }
 }
 /// Where the key goes in, the first time and whenever the person wants another model.
-struct Setup { whos: gtk::Box, who: RefCell<String>, folder: gtk::Entry, all: gtk::Box, title: gtk::Label, about: gtk::Label, base: gtk::Entry, model: gtk::Entry, key: gtk::Entry, wrong: gtk::Label, other: gtk::Button, back: gtk::Button, save: gtk::Button, busy: Cell<bool> }
+struct Setup { whos: gtk::Box, who: RefCell<String>, folder: gtk::Entry, all: gtk::Box, title: gtk::Label, about: gtk::Label, base: gtk::Entry, model: gtk::Entry, key: gtk::Entry, wrong: gtk::Label, other: gtk::Button, back: gtk::Button, save: gtk::Button, busy: Cell<bool>, auto_b: gtk::Button, auto_on: Cell<bool>, plain: RefCell<String> }
 const WHOSE: &str = "Paste a key from Anthropic, OpenRouter or Groq. Orbit uses it to answer and to do things for you, and you pay them for what you use. It stays on this computer, in a file only you can read.";
 const OWN: &str = "Any server that speaks OpenAI's language, also one on this computer. If it needs no key, leave that empty.";
 impl Setup {
@@ -117,19 +117,20 @@ impl Setup {
         let label = |c: &str| gtk::Label::builder().css_classes([c]).xalign(0.).wrap(true).max_width_chars(60).build(); let field = |p: &str| gtk::Entry::builder().css_classes(["field"]).placeholder_text(p).max_length(500).build();
         let (title, about, wrong) = (label("title"), label("step"), label("step")); wrong.add_css_class("wrong"); let folder = field("Folder it works in, like ~/Projects/my-app"); let whos = gtk::Box::new(gtk::Orientation::Horizontal, 8); let (base, model, key) = (field("Address, like http://localhost:11434/v1"), field("Model, like llama3.2"), field("Paste your key"));
         key.set_visibility(false); key.set_input_purpose(gtk::InputPurpose::Password);
-        let b = |t: &str, c: &str| gtk::Button::builder().label(t).css_classes([c]).build(); let (other, back, save) = (b("Another server", "sees"), b("Cancel", "no"), b("Save", "yes")); other.set_hexpand(true); other.set_halign(gtk::Align::Start); back.set_hexpand(true); back.set_halign(gtk::Align::End); other.set_valign(gtk::Align::Center);
+        let b = |t: &str, c: &str| gtk::Button::builder().label(t).css_classes([c]).build(); let (other, back, save, auto_b) = (b("Another server", "sees"), b("Cancel", "no"), b("Save", "yes"), b("Ask me before acting", "sees")); other.set_hexpand(true); other.set_halign(gtk::Align::Start); back.set_hexpand(true); back.set_halign(gtk::Align::End); other.set_valign(gtk::Align::Center); auto_b.set_halign(gtk::Align::Start); auto_b.set_visible(false);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8); row.append(&other); row.append(&back); row.append(&save);
-        let all = gtk::Box::new(gtk::Orientation::Vertical, 8); all.append(&title); all.append(&whos); all.append(&about); for w in [&folder, &base, &model, &key] { all.append(w); } all.append(&wrong); all.append(&row); all.set_visible(false);
-        folder.set_visible(false); Setup { whos, who: RefCell::new("key".into()), folder, all, title, about, base, model, key, wrong, other, back, save, busy: false.into() }
+        let all = gtk::Box::new(gtk::Orientation::Vertical, 8); all.append(&title); all.append(&whos); all.append(&about); all.append(&folder); all.append(&auto_b); for w in [&base, &model, &key] { all.append(w); } all.append(&wrong); all.append(&row); all.set_visible(false);
+        folder.set_visible(false); Setup { whos, who: RefCell::new("key".into()), folder, all, title, about, base, model, key, wrong, other, back, save, busy: false.into(), auto_b, auto_on: false.into(), plain: String::new().into() }
     }
     fn own(&self) -> bool { self.base.get_visible() }
     /// Whose words will answer: "key" for a model, or a harness by its short name.
-    fn pick(&self, who: &str, name: &str) {
+    fn pick(&self, who: &str, name: &str, autos: &[String]) {
         *self.who.borrow_mut() = who.into(); let key = who == "key"; let mut b = self.whos.first_child(); while let Some(w) = b { if w.widget_name() == who { w.add_css_class("on") } else { w.remove_css_class("on") } b = w.next_sibling(); }
-        self.folder.set_visible(!key); self.key.set_visible(key); self.other.set_visible(key); if key { self.choose(self.own()); return; }
+        self.folder.set_visible(!key); self.key.set_visible(key); self.other.set_visible(key); if key { self.auto_b.set_visible(false); self.auto_on.set(false); self.choose(self.own()); return; }
         for e in [&self.base, &self.model] { e.set_visible(false); } self.say("");
-        self.about.set_text(&format!("What you type goes to {name}, with the login and settings it has on this computer. When it asks for permission, the question comes up on the orb. Type /new to start a new conversation."));
+        self.auto_on.set(matches!(who, "claude" | "codex") && autos.iter().any(|a| a.as_str() == who)); self.auto_b.set_visible(matches!(who, "claude" | "codex")); *self.plain.borrow_mut() = format!("What you type goes to {name}, with the login and settings it has on this computer. When it asks for permission, the question comes up on the orb. Type /new to start a new conversation."); self.show_auto();
     }
+    fn show_auto(&self) { let on = self.auto_on.get(); self.auto_b.set_label(if on { "Auto: acts without asking" } else { "Ask me before acting" }); self.about.set_text(&if on { "A safety check decides instead of you. Sends, purchases, deletes and passwords on screen still ask. Type /log to see what ran.".to_owned() } else { self.plain.borrow().clone() }); }
     fn choose(&self, own: bool) {
         for e in [&self.base, &self.model] { e.set_visible(own); } self.about.set_text(if own { OWN } else { WHOSE }); self.other.set_label(if own { "Use a key instead" } else { "Another server" });
         self.key.set_placeholder_text(Some(if own { "Key, if it needs one" } else { "Paste your key" })); self.say("");
@@ -192,7 +193,7 @@ impl Ui {
     fn who(self: &Rc<Self>) {
         let (hear, me) = (answers::model(), self.clone());
         glib::timeout_add_local(Duration::from_millis(20), move || { match hear.try_recv() {
-            Ok(Some(m)) => { let first = !m.ready && !me.setup.all.get_visible(); me.gear.set_tooltip_text(Some(&if !m.harness.is_empty() { format!("{} answers, in {}. Click to change", m.harness, m.folder) } else if m.ready { format!("Thinks with {}. Click to change", m.name) } else { "Choose a model".into() })); let wrong = m.wrong.clone(); me.gear.set_label(if m.harness.is_empty() { "Model" } else { &m.harness }); *me.model.borrow_mut() = m; me.seen(); if first && me.panel.is_visible() { me.set_up(); me.setup.say(&wrong); } }
+            Ok(Some(m)) => { let first = !m.ready && !me.setup.all.get_visible(); me.gear.set_tooltip_text(Some(&if !m.harness.is_empty() { if m.auto { format!("{} answers, in {}. Auto is on. Click to change", m.harness, m.folder) } else { format!("{} answers, in {}. Click to change", m.harness, m.folder) } } else if m.ready { format!("Thinks with {}. Click to change", m.name) } else { "Choose a model".into() })); let wrong = m.wrong.clone(); me.gear.set_label(&if m.harness.is_empty() { "Model".to_owned() } else if m.auto { format!("{} · Auto", m.harness) } else { m.harness.clone() }); *me.model.borrow_mut() = m; me.seen(); if first && me.panel.is_visible() { me.set_up(); me.setup.say(&wrong); } }
             Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue, _ => {} } glib::ControlFlow::Break });
     }
     fn set_up(self: &Rc<Self>) {
@@ -201,9 +202,9 @@ impl Ui {
         while let Some(w) = s.whos.first_child() { s.whos.remove(&w); }
         s.whos.set_visible(!m.harnesses.is_empty()); s.folder.set_text(&m.folder);
         for (id, name) in std::iter::once(("key".to_owned(), "My own key".to_owned())).chain(m.harnesses.iter().cloned()) {
-            let b = gtk::Button::builder().label(&name).name(&id).css_classes(["sees"]).build(); let me = self.clone(); b.connect_clicked(move |_| { me.setup.pick(&id, &name); me.setup.focus(); me.panel.set_default_size(-1, -1); }); s.whos.append(&b);
+            let b = gtk::Button::builder().label(&name).name(&id).css_classes(["sees"]).build(); let me = self.clone(); b.connect_clicked(move |_| { me.setup.pick(&id, &name, &me.model.borrow().autos); me.setup.focus(); me.panel.set_default_size(-1, -1); }); s.whos.append(&b);
         }
-        s.pick(if m.used.is_empty() { "key" } else { &m.used }, &m.harness);
+        s.pick(if m.used.is_empty() { "key" } else { &m.used }, &m.harness, &m.autos);
         if m.key && m.base.is_empty() { s.key.set_placeholder_text(Some("Paste another key, or leave this empty to use the one you have")); }
         if m.fixed && m.used.is_empty() { s.say("Orbit was started with its model set (ORBIT_BABY_…), and that comes first. What you put in here can't be used until that is gone."); }
         self.ask.set_visible(false); s.all.set_visible(true); s.focus(); self.panel.set_default_size(-1, -1);
@@ -212,7 +213,7 @@ impl Ui {
     fn save(self: &Rc<Self>) {
         let s = &self.setup; if s.busy.replace(true) { return; } s.say("Checking it…"); s.save.set_label("…"); let own = s.own(); let t = |e: &gtk::Entry| if own { e.text().to_string() } else { String::new() };
         let who = s.who.borrow().clone(); let there = who == "key" && !own && s.key.text().trim().is_empty() && self.model.borrow().key;
-        let (hear, me) = (if who != "key" { answers::behind(&who, &s.folder.text()) } else if there { answers::behind("key", "") } else { answers::keep(&s.key.text(), &t(&s.base), &t(&s.model)) }, self.clone());
+        let (hear, me) = (if who != "key" { answers::behind(&who, &s.folder.text(), s.auto_on.get()) } else if there { answers::behind("key", "", false) } else { answers::keep(&s.key.text(), &t(&s.base), &t(&s.model)) }, self.clone());
         glib::timeout_add_local(Duration::from_millis(30), move || { let r = match hear.try_recv() { Ok(r) => r, Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue, Err(_) => Err("It couldn't be saved.".into()) };
             let s = &me.setup; s.busy.set(false); s.save.set_label("Save");
             match r { Ok(note) => { s.key.set_text(""); if s.all.get_visible() { me.set_up_over(); } if me.asked.borrow().is_none() { me.say(&format!("<i>{}</i>", glib::markup_escape_text(if note.is_empty() { "Ready. Ask something, or ask for something to be done." } else { &note }))); } me.who(); }
@@ -285,12 +286,12 @@ impl Ui {
         self.quote.set_text(&p.as_ref().filter(|_| on).map(|t| format!("“{}”", t.text.chars().take(200).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "))).unwrap_or_default()); self.quote.set_visible(on);
         let n = self.turns.borrow().len(); self.keeps.set_visible(n > 0); self.keeps.set_label(&if n == 1 { "+ your last question  ✕".into() } else { format!("+ last {n} questions  ✕") });
         self.entry.set_placeholder_text(Some(if on { "Ask about it, or press Enter to have it explained" } else { "Ask anything, or say what to do" }));
-        let m = self.model.borrow(); if !on && !m.harness.is_empty() { self.entry.set_placeholder_text(Some(&format!("Ask {}, in {}", m.harness, m.folder.rsplit(['/', '\\']).next().unwrap_or(&m.folder)))); }
+        let m = self.model.borrow(); if !on && !m.harness.is_empty() { self.entry.set_placeholder_text(Some(&format!("Ask {}{}, in {}", m.harness, if m.auto { " (Auto)" } else { "" }, m.folder.rsplit(['/', '\\']).next().unwrap_or(&m.folder)))); }
     }
     fn send(self: &Rc<Self>) {
         let typed = self.entry.text().trim().to_owned(); if typed.is_empty() && self.looking.get() { self.eager.set(true); return; }
         // A key pasted here would go out as a question: it belongs in its own field.
-        if answers::like_a_key(&typed) { self.entry.set_text(""); self.set_up(); self.setup.choose(false); self.setup.pick("key", ""); self.setup.key.set_text(&typed); self.setup.key.set_position(-1); self.setup.say("That looks like a key, so it wasn't sent. Save it here?"); return; }
+        if answers::like_a_key(&typed) { self.entry.set_text(""); self.set_up(); self.setup.choose(false); self.setup.pick("key", "", &[]); self.setup.key.set_text(&typed); self.setup.key.set_position(-1); self.setup.say("That looks like a key, so it wasn't sent. Save it here?"); return; }
         let about = self.picked.borrow().clone().filter(|_| self.on.get()).map(|p| p.text);
         let q = if !typed.is_empty() { typed } else if about.is_some() { EXPLAIN.into() } else { return };
         self.entry.set_text(""); if let Some(t) = &about { *self.done_with.borrow_mut() = t.clone(); }
@@ -362,6 +363,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let read = gtk::GestureClick::new(); let u = ui.clone(); read.connect_released(move |_, _, _, _| u.open()); ui.doing[0].text.add_controller(read);
     let u = ui.clone(); ui.gear.connect_clicked(move |_| u.set_up()); let u = ui.clone(); ui.setup.back.connect_clicked(move |_| u.set_up_over()); let u = ui.clone(); ui.setup.save.connect_clicked(move |_| u.save());
     let u = ui.clone(); ui.setup.other.connect_clicked(move |_| { u.setup.choose(!u.setup.own()); u.setup.focus(); u.panel.set_default_size(-1, -1); });
+    let u = ui.clone(); ui.setup.auto_b.connect_clicked(move |_| { u.setup.auto_on.set(!u.setup.auto_on.get()); u.setup.show_auto(); u.panel.set_default_size(-1, -1); });
     for e in [&ui.setup.folder, &ui.setup.base, &ui.setup.model, &ui.setup.key] { let u = ui.clone(); e.connect_activate(move |_| u.save()); }
     let click = gtk::GestureClick::new(); let u = ui.clone(); click.connect_pressed(move |_, _, _, _| { u.art.borrow_mut().press(); u.open(); }); ui.orb.add_controller(click);
     let over = gtk::EventControllerMotion::new(); let (a, b) = (ui.art.clone(), ui.art.clone());
