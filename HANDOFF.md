@@ -1,3 +1,33 @@
+# Handoff: start here (26 December 2026, end of the day)
+
+**State:** branch `rules-and-memory-plan`, everything committed on this computer, nothing pushed (`origin` has only `master`). 228 JS tests pass. The Rust tests
+and the hidden desktops passed earlier that day; nothing in `app/` changed after that. The sections below are older than this one; where they differ, this one holds.
+
+**What changed since they were written**
+- fastagent's three faults that made `late` fail are **mended**: `e9954aa` on its branch `claude/kde`, not pushed. Checked with its own tests in a private browser, 23 of 23.
+  The fastagent in use is still the old build, until Ken runs `cargo build --release --manifest-path ~/Projects/fastagent/rust/fa/Cargo.toml` and restarts Orbit and the agents.
+  That folder also holds unfinished KDE work that isn't committed. Leave it alone; it belongs to a fastagent session.
+- `hold.mjs` was attacked with a stand-in for fastagent. It held. `fill_form` lets `fields` through unchecked when it isn't a list; fastagent ignores such a thing, so no harm was seen.
+
+**Next, in this order**
+1. Without a model: what can OpenCode's `execute` reach by itself? "Held to the test page" in [TODO.md](TODO.md). No real agent is measured before that is known.
+2. `late` again, once the new fastagent is in use.
+3. The memory's first test with a real model, on a key made for testing.
+
+**Waiting for Ken** (ask, don't decide)
+- May this branch go into `master`, and may it be pushed?
+- fastagent's godmode is on in Ken's settings, so nothing is asked before a send. Ken was told and hasn't said whether that is meant. Don't change it.
+- `SECURITY.md` is still missing; private reporting on GitHub is on.
+
+**Left for Ken on purpose. Don't mend these unless Ken asks:** Ken is learning with this code, and they are exercises. Orbit's own tests miss two faults, one in
+`harness/watch.mjs` and one in `harness/router.mjs`, if somebody were to make them (the code itself is right); and the `fields` check above. Ken may bring a test or
+a fix of their own. Review it like anybody's, and explain; don't rewrite it.
+
+Ken's lessons are outside this repository: `~/Projects/osviz` (the Learn page, `AGENTS.md` there) and `~/Projects/orbit-class` (a practice copy of Orbit, never merged back).
+Some lessons show pieces of the practice copy's code, so changes here don't break them.
+
+---
+
 # Handoff: the benchmark is held to the test page (26 December 2026, last)
 
 Committed on 26 December 2026, not pushed. Stand-ins only; no real model or agent was run.
