@@ -16,7 +16,7 @@ and the hidden desktops passed earlier that day; nothing in `app/` changed after
 
 **Waiting for Ken** (ask, don't decide)
 - May this branch go into `master`, and may it be pushed?
-- fastagent's godmode is on in Ken's settings, so nothing is asked before a send. Ken was told and hasn't said whether that is meant. Don't change it.
+- (Done: Ken had godmode turned off on 26 December 2026, in Orbit and fastagent. Benchmark results from before that were made with it on.)
 - `SECURITY.md` is still missing; private reporting on GitHub is on.
 
 **Left for Ken on purpose. Don't mend these unless Ken asks:** Ken is learning with this code, and they are exercises. Orbit's own tests miss two faults, one in
