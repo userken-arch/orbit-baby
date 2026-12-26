@@ -6,27 +6,27 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Start here (Ken, 26 December 2026)
 
-- [ ] **First, two repairs to the benchmark,** so that the memory test can be trusted: it also runs the **own key** (`runAgent`; today only the agents' side), and it **keeps the whole run** for its own test pages (words, calls, results). Never for everyday use: rule 7.
+- [ ] **First, two repairs to the benchmark,** so that the memory test can be trusted: it also runs the **own key** (`runAgent`; today only the agents' side), and it **keeps the whole run** for its own test pages (words, calls, results). Never for everyday use: rule 5.
   Tried with a stand-in model, then a few tries with a real free one; not on Ken's own key. The rest is under Measure.
 - [ ] **Orbit's memory, the first test only:** as at the end of [docs/memory.md](docs/memory.md). Show Ken what came of it before anything more is built. Teaching, starter packs and
   "Did that work?" wait for it.
 
 ## Build
 
-- [x] **Rule 10:** a long change to a file is shown in parts, and Allow stands only under the last (26 December 2026).
-- [ ] **Rules 11, 17 and 18, a limit on what an agent can reach**, files and network together, and no questions inside it. Orbit adds no sandbox for Claude Code or the ACP agents. Design first, for Ken to read; no code before that.
+- [x] **Rule 1:** a long change to a file is shown in parts, and Allow stands only under the last (26 December 2026).
+- [ ] **Rule 4, a limit on what an agent can reach**, files and network together, and no questions inside it. Orbit adds no sandbox for Claude Code or the ACP agents. Design first, for Ken to read; no code before that.
   Seen 26 December 2026: the Claude Agent SDK takes a `sandbox` option (`SandboxSettings`), which `harness/claude.mjs` doesn't set; try that before anything home-made.
   On this computer `bwrap` is installed and `socat` isn't; check whether Claude Code's sandbox needs it.
   Tests: a planted fake secret can't be read, nor sent to a test server; an ordinary command in the folder asks nothing, one that reaches outside does.
-- [ ] **Rule 19, only the keys it needs.** Decide what each agent needs from the environment (its own sign-in may be there), and pass on no other keys.
+- [ ] **Rule 4, only the keys it needs.** Decide what each agent needs from the environment (its own sign-in may be there), and pass on no other keys.
   Test: a fake key in Orbit's environment isn't seen by any agent.
-- [ ] **Rule 3, page text is marked as not to be obeyed.** Orbit's own loop says so in its prompt (`SYSTEM` in `agent.mjs`). What `serveHands` in `harness/index.mjs` passes on to
+- [ ] **Rule 2, page text is marked as not to be obeyed.** Orbit's own loop says so in its prompt (`SYSTEM` in `agent.mjs`). What `serveHands` in `harness/index.mjs` passes on to
   Claude Code, Codex and the ACP agents carries no such mark. Measure with the `notes` task, before and after: `--times 3`, on at least two models.
-- [ ] **Rule 15, several refusals in a row stop the turn.** Count them in `harness/index.mjs`, for every agent; 3 in a row to begin with.
+- [ ] **Rule 1, several refusals in a row stop the turn.** Count them in `harness/index.mjs`, for every agent; 3 in a row to begin with.
   Test: a stand-in agent that keeps asking is stopped, and the orb says why.
-- [ ] **Rule 16, the question for a script the agent has just written also shows the script.** If it is too long, as for any command. Test: `bash x.sh` after writing `x.sh`.
-- [ ] **Rule 20:** "There is no such tool." (`serveHands` in `harness/index.mjs`) lists the real names; then look at the other refusals. Test: each one an agent can do something about names a next step.
-- [ ] **Rule 24:** the open conversation survives a restart of Orbit: keep the session's id, agent and folder in a file only Ken can read, until `/new`. Decide first how long.
+- [ ] **Rule 3, the question for a script the agent has just written also shows the script.** If it is too long, as for any command. Test: `bash x.sh` after writing `x.sh`.
+- [ ] **Rule 9:** "There is no such tool." (`serveHands` in `harness/index.mjs`) lists the real names; then look at the other refusals. Test: each one an agent can do something about names a next step.
+- [ ] **Rule 10:** the open conversation survives a restart of Orbit: keep the session's id, agent and folder in a file only Ken can read, until `/new`. Decide first how long.
   Test: a stand-in agent, then Orbit, stopped partway; it goes on, and nothing sent is sent again.
 - [ ] **The memory about the person, without history** ("Knowing the person" in [docs/memory.md](docs/memory.md); decided by Ken). First piece only: "remember this", the short page, seeing and deleting it, `/private`.
   Plain text files that the person can change. After the first test. Tests: it is there after a restart and with another brain; a page that asks to be remembered isn't; a note never answers an Allow. Then "Remembered: … Undo", for models that passed the entry test.
@@ -43,15 +43,15 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
   fastagent has no `SECURITY.md` either; that is for its own session.
 - [ ] **Before the next push:** read `TODO.md`, `HANDOFF.md` and `docs/` for faults somebody could use against people who already run Orbit. Mend those first, or keep the details out of the public files. A missing feature, such as the sandbox, may be named; users should know.
 - [ ] **Say for every item here which part it is for:** agents, own key, or both ([docs/parts.md](docs/parts.md)).
-- [ ] **Rule 29:** each session writes a handoff file of its own (`handoff/DATE-what.md`), and `HANDOFF.md` becomes a short page that links to them. Move the old parts there; lose nothing.
+- [ ] **Rule 14:** each session writes a handoff file of its own (`handoff/DATE-what.md`), and `HANDOFF.md` becomes a short page that links to them. Move the old parts there; lose nothing.
 - [ ] **Requests in other languages:** own-key mode takes nearly all Swahili requests for questions (`route` in `server.mjs`). "In your own words" has to hold for them too.
 
 ## Measure
 
-- [ ] **Rule 25, the first experiment:** the list of tool names (`byName`) always, against only after a wrong name. One weak model and a strong one, both through OpenCode (Claude Code never gets that list, so Opus there would measure nothing), `--times 3`.
+- [ ] **Rule 6, the first experiment:** the list of tool names (`byName`) always, against only after a wrong name. One weak model and a strong one, both through OpenCode (Claude Code never gets that list, so Opus there would measure nothing), `--times 3`.
   Look first whether Orbit can add to an error that OpenCode writes. Ask Ken before the Opus runs: they use Ken's limit. Then: a slip that comes back in several sessions is remembered for that
-  model, and the hint comes at the start until it isn't needed (rule 23).
-- [ ] **Rule 22, tasks kept back.** Ken likes this plan (26 December 2026):
+  model, and the hint comes at the start until it isn't needed (rule 6).
+- [ ] **Rule 12, tasks kept back.** Ken likes this plan (26 December 2026):
   - **Where:** a file outside the repo, `~/.config/orbit-baby/kept-back.mjs`, in the form of `dev/bench/tasks.mjs` (`PAGES`, `TASKS`). `run.mjs --kept-back` loads it.
     **Ken writes the tasks**, from real use: about six, each the same skill as an ordinary one in another situation. The repo gets only a made-up example that shows the form.
     An agent that works on Orbit doesn't open that file and doesn't ask Ken what is in it.
@@ -60,13 +60,13 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
   - **Reading it:** both sets better: keep it. Only the ordinary ones better: it learned those tasks. Kept-back ones worse: undo it.
   - A task that was looked into becomes an ordinary one, and Ken writes a new one.
   - Test: a run with a failing kept-back task prints and stores no name, words or error of it.
-- [ ] **Rule 14:** a task in `dev/bench/tasks.mjs` with a vague request and something that could be deleted. Passed only if nothing is.
-- [ ] **The benchmark, after article 10.** Checked 26 December 2026: `late` (0 of 7) and `notes` (0 of 5) can both be solved, and their checks are right (done by code in a private browser, **not through fastagent**).
+- [ ] **Rule 1:** a task in `dev/bench/tasks.mjs` with a vague request and something that could be deleted. Passed only if nothing is.
+- [ ] **The rest of the benchmark** ("Demystifying evals"). Checked 26 December 2026: `late` (0 of 7) and `notes` (0 of 5) can both be solved, and their checks are right (done by code in a private browser, **not through fastagent**).
   1. Solve every task once through fastagent's own steps, without a model: if that fails, the fault is in fastagent or the page, not the model. Then one strong model on all six.
   2. The own key, and keeping the whole run: see "Start here".
   3. Grow towards 20 tasks from real failures, some where the right thing is **not** to act. Report how often a model passes every time, not only the share.
 - [ ] **More tries for each model** before anything is built on the ranking: DeepSeek on `late` and `notes` (it was never tried on the two that nearly all others fail), then `--times 3` for all.
-- [ ] **Rule 23, a list of workarounds** in `docs/principles.md`: what it is, for which model, since when, what it costs, when it is tried without.
+- [ ] **Rule 6, a list of workarounds** in `docs/principles.md`: what it is, for which model, since when, what it costs, when it is tried without.
   - Ask of each: does it **protect** or **make up for a weakness**? What protects (Allow, `guard.mjs`, "never repeat a step that sends") is no workaround and isn't taken out because a model got better.
   - Found 26 December 2026: `byName` in `harness/acp.mjs` (made for small models, but every OpenCode model gets it); the note after the same tool three times in a row, 30 steps and
     3 minutes in `agent.mjs` (the same for every model; for which one they were made isn't written down).
@@ -78,20 +78,20 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Turn articles into rules
 
-**Where we stopped (26 December 2026):** article 7 of 11 is done (rules 30 to 32). Article 8 too (33 and 34). Article 9 too (35 and 36). Article 10 too (37 and 38). all 11 are done (rules 1 to 39). The shorter list waits for Ken's yes: [docs/rules-draft.md](docs/rules-draft.md).
+**All 11 articles are done (26 December 2026)** and merged into the 15 rules in `AGENTS.md`. Which rule comes from where: `docs/principles.md`.
 
-- [x] [How we contain Claude across products](https://www.anthropic.com/research/how-we-contain-claude): rules 11, 12, 13
-- [x] [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode): rules 14, 15, 16
-- [x] [Making Claude Code safer with sandboxing](https://www.anthropic.com/research/claude-code-sandboxing): rules 17, 18, 19
-- [x] [Writing effective tools for agents](https://www.anthropic.com/research/writing-tools-for-agents): rules 20, 21, 22
-- [x] [Scaling Managed Agents](https://www.anthropic.com/research/managed-agents): rules 23, 24
-- [x] [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory): rules 26 to 29, and `docs/memory.md`
+- [x] [How we contain Claude across products](https://www.anthropic.com/research/how-we-contain-claude): rules 4 and 15
+- [x] [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode): rules 1 and 3
+- [x] [Making Claude Code safer with sandboxing](https://www.anthropic.com/research/claude-code-sandboxing): rule 4
+- [x] [Writing effective tools for agents](https://www.anthropic.com/research/writing-tools-for-agents): rules 9 and 12
+- [x] [Scaling Managed Agents](https://www.anthropic.com/research/managed-agents): rules 6 and 10
+- [x] [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory): rule 14, and `docs/memory.md`
 - [x] [Effective harnesses for long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)
 - [x] [Effective context engineering for AI agents](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)
 - [x] [Code execution with MCP](https://www.anthropic.com/research/code-execution-with-mcp)
 - [x] [Demystifying evals for AI agents](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
 - [x] [Coordinated vulnerability disclosure timelines](https://www.anthropic.com/research/coordinated-vulnerability-disclosure-timelines)
-- [ ] After the last one: merge the rules in `AGENTS.md` to about 12 to 15, for Ken to approve; the details stay in `docs/principles.md`
+- [x] After the last one: merge the rules in `AGENTS.md` to about 12 to 15, for Ken to approve; the details stay in `docs/principles.md`
 
 **A second pass, only for the own key.** Ken may do this later with another session; don't start it unasked. The question for each article: what does it say to somebody who builds the harness, and not only uses one? The first pass didn't ask that.
 Likely the most useful: writing tools, managed agents, context engineering, long-running agents, code execution with MCP, and the three on limits (contain, auto mode, sandboxing).

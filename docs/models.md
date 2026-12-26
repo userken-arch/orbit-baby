@@ -2,7 +2,7 @@
 
 From the talk between Ken and Claude on 26 December 2026. An idea agreed in outline; **nothing here is built.**
 
-**The aim:** weak models get help and strong ones aren't slowed (rule 25), for models that Ken never tested too. Orbit doesn't ask "is it strong?" but "can it do **this**?"
+**The aim:** weak models get help and strong ones aren't slowed (rule 6), for models that Ken never tested too. Orbit doesn't ask "is it strong?" but "can it do **this**?"
 
 ## What is decided by it, and nothing else
 

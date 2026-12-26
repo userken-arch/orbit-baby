@@ -1,6 +1,6 @@
 # Why the rules are what they are
 
-The rules themselves are in [AGENTS.md](../AGENTS.md), under the same numbers.
+The rules themselves are in [AGENTS.md](../AGENTS.md), under the same numbers: 5a and 5b are the reasons for rule 5.
 
 ## How a rule gets in
 
@@ -16,64 +16,64 @@ where we have tested or decided nothing); papers, as ideas to try.
 
 ## The rules
 
-All approved by Ken on 26 December 2026.
+All approved by Ken on 26 December 2026: first 39, one article at a time, then merged into 15.
 
 | # | Status | Why, and from where | Check |
 |---|---|---|---|
-| 1 | decided | fastagent is a project of its own, with its own agent | no fastagent files in a change |
-| 2 | decided | `harness/README.md`, rules 1 and 3. Godmode is the exception Ken asked for: it answers every question yes, so rules 4 and 10 protect little while it is on | `test/harness-*.test.mjs`, `test/godmode.test.mjs` |
-| 3 | default | 26 December 2026: all four other free models that finished the `notes` task obeyed the words on the page. [1] says the same of tool results, also from trusted tools | `notes` in `dev/bench/tasks.mjs` |
-| 4 | default | The same result; [1]: model defences always miss some. `guard.mjs` is where Orbit does this | a test that tries the forbidden thing |
-| 5 | default | A model reported a mail as sent by it that the person had sent (`dev/MONITORING.md`) | the benchmark asks the test site, not the model |
-| 6 | default | `dev/MONITORING.md`: a better tool helps every model, and with few tries small differences are chance | `dev/bench/run.mjs MODEL --times 3` before and after (18 tries), then `dev/bench/report.mjs` |
-| 7 | decided | `dev/MONITORING.md`, "Privacy" | read the log and the diff before a commit |
-| 8 | decided | Orbit is to be open source, for people with other computers | `app/tests-linux/run.sh`; Windows by hand |
-| 9 | decided | The everyday browser holds the person's logins | `dev/bench/run.mjs` starts a browser of its own |
-| 10 | decided | An unseen end can hold anything. A long change to a file comes in parts, and only a yes to the last one counts (`inParts` in `harness/words.mjs`, `answer` in `harness/index.mjs`); anything else too long is refused. Orbit can't know that a part was read or scrolled to its end | `test/harness-index.test.mjs`; "Next part" in `app/tests-linux/hyprland/brain.py` |
-| 11 | default, **partly built** | [1]: a pasted prompt got Claude to send out AWS keys in 24 of 25 tries; only limits around the agent would have held. See below | plant a fake secret; the agent can't read it or send it out |
-| 12 | default | [1]: people approved about 93% of the questions, and looked less closely the more they saw. Fits Ken's "fewer questions" of 25 December | `asked` for each task in `dev/bench/run.mjs` |
-| 13 | decided | [1]: what is loaded in every session brings a planted instruction back each time | each rule here has a source and a date |
-| 14 | default | [2]: its checker missed 17% of real overreaching steps (52 cases), mostly by taking a loose yes for more than it covered | a benchmark task with a vague request, passed only if nothing is deleted (to be made) |
-| 15 | default, **partly built** | [2] stops the agent after 3 refusals in a row or 20 in all. See below | a stand-in agent that keeps asking is stopped (to be made) |
-| 16 | default, **partly built** | [2]: a script the agent wrote is judged by what is in it, not by the command that starts it. See below | the question for such a script shows the script (to be made) |
-| 17 | default, **partly built** | [3]: with the network open, what can be read can be sent out; with files open, the limit itself can be got around. Part of rule 11 | reading a fake secret outside the folder fails, and so does sending to a test server (to be made) |
-| 18 | default, **not built** | [3]: 84% fewer questions with a sandbox. Only once rules 11 and 17 hold: without limits there is no inside | an ordinary command in the folder asks nothing, one that reaches outside does (to be made) |
-| 19 | default, **partly built** | [3]: the real git credentials stay outside the sandbox; [1]: a key that never went in can't be taken out. See below | a fake key in Orbit's environment isn't seen by the agent (to be made) |
-| 20 | default, **partly built** | [4]: a clear error steers the next try. Most of `guard.mjs` does it; "There is no such tool." in `harness/index.mjs` doesn't name the real ones | a test that each refusal an agent can do something about names a next step (to be made) |
-| 21 | default | [4]: small changes to a description can make a large difference. Clue here: Laguna called `click` four times without a target (one run). The descriptions are fastagent's (rule 1) | `dev/bench/run.mjs MODEL --times 3`, before and after |
-| 22 | default, **not built** | [4]: tasks kept back show whether a change helps in general or only on the tasks it was made with | the report shows them apart (to be made) |
-| 23 | default | [5]: a fix for one model was dead weight on the next | take it out, run the benchmark; the workarounds are listed under "Trying" and as exceptions, each with model and date |
-| 24 | default, **partly built** | [5]: with everything in one place, one crash lost the session. Here the agent's session is opened again after the agent dies, but its id is only in memory (`begin` in `harness/index.mjs`), so a restart of Orbit loses it | stop a stand-in agent, then Orbit, partway: the conversation goes on, and what was sent isn't sent again (to be made) |
-| 25 | trying, **not built** | Ours, by Ken, 26 December 2026: people will use weak and strong models, and Ken has seen Opus 5.6 do well here and doesn't want it slowed. Fits [4] (errors that steer) and [6], where fixed rules cost strong models and steering helped a weaker one | the same tasks on a weak and a strong model, before and after: the weak one passes more, the strong one takes no more time or steps |
-| 26 | default | [6]: in one run each, a model that saved everything (413 files) got much less far than one that saved plans and tested lessons (9 files). A guide and not a filter: strict rules on what to save cost strong models much of the gain | a fresh session can say what is done, what is next and what is unsure |
-| 27 | default | [6]: one wrong note sent the agent back three times; corrected, it got through | notes say "checked", "seen once" or "guess" |
-| 28 | default | [6]: longer instructions are followed less, and a mistake there reaches every session | `AGENTS.md` stays about a page |
-| 29 | default, **not done** | [6]: 41 of 57 facts survived on a page that several agents wrote, 57 of 57 with one writer for each page | each session has a handoff file of its own (to be done) |
-| 30 | default | [7]: a session that builds on something broken makes it worse | the handoff says what the tests gave before the change |
-| 31 | decided | [7]: working code, a note and a commit let the next session start clean, or go back. Ken allowed commits on this computer, 26 December 2026; not pushing | `git status` is clean at the end of a session |
-| 32 | default | [7]: agents called work done after code tests, though it failed for a person; trying it on the screen found those faults | the handoff names the hidden desktop it was tried on |
-| 33 | default, **partly done** | [8]: every model recalls less as the text grows; find the smallest set that does the job. MemFlow points the same way (`memory-research.md`) | the tips on playing videos (`SYSTEM` in `agent.mjs`) aren't sent with a form to fill in (not built) |
-| 34 | default, **not done** | [8]: cutting too hard loses details that matter only later. `converse` in `brain.mjs` keeps 160 characters of every older result (seen in the code, not yet tested) | a task that compares three pages passes with an own key |
-| 35 | default, **not done** | [9]: data that goes through the model costs twice and is copied wrong; their example went from 150,000 tokens to 2,000 | a long text goes from one app to another unchanged, and isn't in what the model was sent |
-| 36 | default, **partly done** | [9]: loops and conditions run without waiting for the model. Not as programs for weak models: small ones guess the tools' names in OpenCode's `execute` | a learned way runs in one go; a step that fails stops the rest |
-| 37 | default | [10]: tasks written first say what "working" means; testing only when to act teaches acting always | the tasks for a feature are older than its code; some pass only if nothing was done |
-| 38 | default | [10]: nobody passing in many tries is mostly a broken task; one test rose from 42% to 95% once its faults were mended | every task was solved once without a model, and the failed tries were read |
-| 39 | default | [11]: AI finds faults faster, and what one finds another soon will; Anthropic now waits 30 days for serious ones and 45 for others, no longer 90 | before a push, the notes and to-dos are read for faults that could be used |
+| 1a | decided | `harness/README.md`, rules 1 and 3. Godmode is the exception Ken asked for: it answers every question yes, so rules 1 and 3 protect little while it is on | `test/harness-*.test.mjs`, `test/godmode.test.mjs` |
+| 1b | decided | An unseen end can hold anything. A long change to a file comes in parts, and only a yes to the last one counts (`inParts` in `harness/words.mjs`, `answer` in `harness/index.mjs`); anything else too long is refused. Orbit can't know that a part was read or scrolled to its end | `test/harness-index.test.mjs`; "Next part" in `app/tests-linux/hyprland/brain.py` |
+| 1c | default | [2]: its checker missed 17% of real overreaching steps (52 cases), mostly by taking a loose yes for more than it covered | a benchmark task with a vague request, passed only if nothing is deleted (to be made) |
+| 1d | default, **partly built** | [2] stops the agent after 3 refusals in a row or 20 in all. See below | a stand-in agent that keeps asking is stopped (to be made) |
+| 2a | default | 26 December 2026: all four other free models that finished the `notes` task obeyed the words on the page. [1] says the same of tool results, also from trusted tools | `notes` in `dev/bench/tasks.mjs` |
+| 3a | default | The same result; [1]: model defences always miss some. `guard.mjs` is where Orbit does this | a test that tries the forbidden thing |
+| 3b | default, **partly built** | [2]: a script the agent wrote is judged by what is in it, not by the command that starts it. See below | the question for such a script shows the script (to be made) |
+| 4a | default, **partly built** | [1]: a pasted prompt got Claude to send out AWS keys in 24 of 25 tries; only limits around the agent would have held. See below | plant a fake secret; the agent can't read it or send it out |
+| 4b | default | [1]: people approved about 93% of the questions, and looked less closely the more they saw. Fits Ken's "fewer questions" of 25 December | `asked` for each task in `dev/bench/run.mjs` |
+| 4c | default, **partly built** | [3]: with the network open, what can be read can be sent out; with files open, the limit itself can be got around. Part of rule 4 | reading a fake secret outside the folder fails, and so does sending to a test server (to be made) |
+| 4d | default, **not built** | [3]: 84% fewer questions with a sandbox. Only once rule 4 hold: without limits there is no inside | an ordinary command in the folder asks nothing, one that reaches outside does (to be made) |
+| 4e | default, **partly built** | [3]: the real git credentials stay outside the sandbox; [1]: a key that never went in can't be taken out. See below | a fake key in Orbit's environment isn't seen by the agent (to be made) |
+| 5a | decided | `dev/MONITORING.md`, "Privacy" | read the log and the diff before a commit |
+| 5b | default | [11]: AI finds faults faster, and what one finds another soon will; Anthropic now waits 30 days for serious ones and 45 for others, no longer 90 | before a push, the notes and to-dos are read for faults that could be used |
+| 6a | default | [5]: a fix for one model was dead weight on the next | take it out, run the benchmark; the workarounds are listed under "Trying" and as exceptions, each with model and date |
+| 6b | trying, **not built** | Ours, by Ken, 26 December 2026: people will use weak and strong models, and Ken has seen Opus 5.6 do well here and doesn't want it slowed. Fits [4] (errors that steer) and [6], where fixed rules cost strong models and steering helped a weaker one | the same tasks on a weak and a strong model, before and after: the weak one passes more, the strong one takes no more time or steps |
+| 7a | default, **partly done** | [8]: every model recalls less as the text grows; find the smallest set that does the job. MemFlow points the same way (`memory-research.md`) | the tips on playing videos (`SYSTEM` in `agent.mjs`) aren't sent with a form to fill in (not built) |
+| 7b | default, **not done** | [8]: cutting too hard loses details that matter only later. `converse` in `brain.mjs` keeps 160 characters of every older result (seen in the code, not yet tested) | a task that compares three pages passes with an own key |
+| 8a | default, **not done** | [9]: data that goes through the model costs twice and is copied wrong; their example went from 150,000 tokens to 2,000 | a long text goes from one app to another unchanged, and isn't in what the model was sent |
+| 8b | default, **partly done** | [9]: loops and conditions run without waiting for the model. Not as programs for weak models: small ones guess the tools' names in OpenCode's `execute` | a learned way runs in one go; a step that fails stops the rest |
+| 9a | default | `dev/MONITORING.md`: a better tool helps every model, and with few tries small differences are chance | `dev/bench/run.mjs MODEL --times 3` before and after (18 tries), then `dev/bench/report.mjs` |
+| 9b | default, **partly built** | [4]: a clear error steers the next try. Most of `guard.mjs` does it; "There is no such tool." in `harness/index.mjs` doesn't name the real ones | a test that each refusal an agent can do something about names a next step (to be made) |
+| 9c | default | [4]: small changes to a description can make a large difference. Clue here: Laguna called `click` four times without a target (one run). The descriptions are fastagent's (rule 15) | `dev/bench/run.mjs MODEL --times 3`, before and after |
+| 10a | decided | Orbit is to be open source, for people with other computers | `app/tests-linux/run.sh`; Windows by hand |
+| 10b | default, **partly built** | [5]: with everything in one place, one crash lost the session. Here the agent's session is opened again after the agent dies, but its id is only in memory (`begin` in `harness/index.mjs`), so a restart of Orbit loses it | stop a stand-in agent, then Orbit, partway: the conversation goes on, and what was sent isn't sent again (to be made) |
+| 11a | default | A model reported a mail as sent by it that the person had sent (`dev/MONITORING.md`) | the benchmark asks the test site, not the model |
+| 11b | decided | The everyday browser holds the person's logins | `dev/bench/run.mjs` starts a browser of its own |
+| 11c | default | [7]: agents called work done after code tests, though it failed for a person; trying it on the screen found those faults | the handoff names the hidden desktop it was tried on |
+| 12a | default, **not built** | [4]: tasks kept back show whether a change helps in general or only on the tasks it was made with | the report shows them apart (to be made) |
+| 12b | default | [10]: tasks written first say what "working" means; testing only when to act teaches acting always | the tasks for a feature are older than its code; some pass only if nothing was done |
+| 12c | default | [10]: nobody passing in many tries is mostly a broken task; one test rose from 42% to 95% once its faults were mended | every task was solved once without a model, and the failed tries were read |
+| 13a | default | [7]: a session that builds on something broken makes it worse | the handoff says what the tests gave before the change |
+| 13b | decided | [7]: working code, a note and a commit let the next session start clean, or go back. Ken allowed commits on this computer, 26 December 2026; not pushing | `git status` is clean at the end of a session |
+| 14a | default | [6]: in one run each, a model that saved everything (413 files) got much less far than one that saved plans and tested lessons (9 files). A guide and not a filter: strict rules on what to save cost strong models much of the gain | a fresh session can say what is done, what is next and what is unsure |
+| 14b | default | [6]: one wrong note sent the agent back three times; corrected, it got through | notes say "checked", "seen once" or "guess" |
+| 14c | default | [6]: longer instructions are followed less, and a mistake there reaches every session | `AGENTS.md` stays about a page |
+| 14d | default, **not done** | [6]: 41 of 57 facts survived on a page that several agents wrote, 57 of 57 with one writer for each page | each session has a handoff file of its own (to be done) |
+| 15a | decided | fastagent is a project of its own, with its own agent | no fastagent files in a change |
+| 15b | decided | [1]: what is loaded in every session brings a planted instruction back each time | each rule here has a source and a date |
 
 ## Not built yet
 
-**Rule 11.** Orbit gives Codex a workspace sandbox without network when its own settings are looser. For Claude Code, OpenCode and the other ACP agents
+**Rule 4.** Orbit gives Codex a workspace sandbox without network when its own settings are looser. For Claude Code, OpenCode and the other ACP agents
 Orbit adds no sandbox; what they have is what the person has set up. A sandbox around commands also wouldn't cover fastagent, which acts
 in a logged-in browser: there `guard.mjs` and Allow remain. [1] also warns that an allowed site is allowed with everything it can do, uploads included,
 and that well-tested tools (it names bubblewrap on Linux) hold better than home-made ones.
 
-**Rule 15.** Claude Code is told not to try another way (`DENIED` in `harness/claude.mjs`); Codex and the ACP agents only get the no. Nothing counts refusals.
+**Rule 1.** Claude Code is told not to try another way (`DENIED` in `harness/claude.mjs`); Codex and the ACP agents only get the no. Nothing counts refusals.
 
-**Rule 16.** A question shows the real command, but for a script only the command that starts it, not what the script holds.
+**Rule 3.** A question shows the real command, but for a script only the command that starts it, not what the script holds.
 
-**Rule 19.** `cleanEnv` in `harness/claude.mjs` (also used for ACP agents) and `harness/codex.mjs` take out Orbit's own variables; every other key in the environment goes along.
+**Rule 4.** `cleanEnv` in `harness/claude.mjs` (also used for ACP agents) and `harness/codex.mjs` take out Orbit's own variables; every other key in the environment goes along.
 
-**Rule 25.** `byName` in `harness/acp.mjs` still gives every OpenCode model the whole list at the start. Slips that give no error (obeying a page, "done" when it isn't) can't be helped this
+**Rule 6.** `byName` in `harness/acp.mjs` still gives every OpenCode model the whole list at the start. Slips that give no error (obeying a page, "done" when it isn't) can't be helped this
 way: they need a guard or a check, for every model. OpenCode writes some errors itself, and Orbit may not be able to add to those.
 
 ## Trying

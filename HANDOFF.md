@@ -8,7 +8,7 @@ Committed on 26 December 2026, not pushed.
 - Tried with stand-in agents only, on the hidden desktops and in the tests; not with a real agent, nor a real phone.
 - `app/tests-linux/run.sh` fails in tasks when `TMPDIR` is a long path, probably because socket paths have a length limit. Leave it unset.
 - **Where Orbit is going, and why:** [docs/memory.md](docs/memory.md). Read it before you touch memory, teaching or starter packs. Ideas, none built.
-- Anthropic's articles become rules one at a time, with Ken: all 11 done. What is next stands in [TODO.md](TODO.md).
+- Anthropic's 11 articles are done: 39 rules, merged into 15 with Ken's yes. Notes from before that may still say an old number. What is next stands in [TODO.md](TODO.md).
 
 ---
 

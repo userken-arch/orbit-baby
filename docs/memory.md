@@ -15,21 +15,21 @@ What others do, with sources: [memory-research.md](memory-research.md).
 
 ## Weak and strong models: two different problems
 
-1. **Tools:** rule 25. Start light, help where it slips. Strong models aren't slowed (Ken has seen Opus 5.6 do well here).
+1. **Tools:** rule 6. Start light, help where it slips. Strong models aren't slowed (Ken has seen Opus 5.6 do well here).
 2. **Memory:** in Anthropic's article ("The components of agent memory") the model writes notes for itself, chooses what to save and has to remember to look; weak models are bad at that. **Orbit's is another kind:**
    steps for a job, kept after the person or a check says they work, and found again by code. So a weak model needs none of that judgement.
    What is left is **the first time**, which a weak model may never manage. Three ways round it: the person teaches it, a starter pack has it, or **a strong model finds the way once and weak ones use it** (idea).
 
-The article's kind of memory does matter for the agents that build Orbit: rules 26 to 29.
+The article's kind of memory does matter for the agents that build Orbit: rule 14.
 
 ## Three things Orbit should know
 
 1. **Its job** (idea): one short description, about ten lines, the same for every brain. Today it is in pieces: `SYSTEM` in `agent.mjs` for the own key, notes about tools for the agents. What must never happen
-   stays in code (rule 4).
+   stays in code (rule 3).
 2. **The person.** Ken wants this **as good as in ChatGPT or Claude on the web**, though Orbit is a bridge to coding agents. See the next part.
 3. **Their apps:** the phrasebook, in the rest of this page.
 
-For weak and strong models alike, in this order (idea): **code does it** (a setting such as "new tab" that no model has to remember), then **help when it slips** (rule 25), then **honesty about what is left**: where
+For weak and strong models alike, in this order (idea): **code does it** (a setting such as "new tab" that no model has to remember), then **help when it slips** (rule 6), then **honesty about what is left**: where
 the model is chosen, what the benchmark found, in plain words ("good at everyday jobs", "followed instructions hidden on a page", "not tested yet").
 
 ## Knowing the person
@@ -37,7 +37,7 @@ the model is chosen, what the benchmark found, in plain words ("good at everyday
 **Ken's aim isn't to match ChatGPT, but a really good memory that people can read and change themselves**, as on Claude's web page: what an assistant needs that may fill in your LinkedIn. It has to suit smart and
 weak models alike, and hold neither back; that is where Orbit can bring something new. **Decided by Ken on 26 December 2026**, unless a line says otherwise. Not built.
 
-- **Saving:** "remember this" is always kept. Orbit also keeps what it notices as you talk, in sight: "Remembered: … Undo". Never from a page or a mail (rule 13).
+- **Saving:** "remember this" is always kept. Orbit also keeps what it notices as you talk, in sight: "Remembered: … Undo". Never from a page or a mail (rule 2).
 - **Using:** a short page about the person is always there; other notes are brought in by code, only when they fit. The short page comes from Anthropic's article [6]; that code does the picking is ours, for weak models.
 - **Control, as on Claude's web page (Ken):** the notes stand sorted by topic; the person reads, changes or deletes them there, or just says so ("forget that", "I moved to Mombasa"). A correction **replaces** the old note. `/private` keeps a conversation out of it.
 - A note is never an Allow. What a model is told goes to its provider: ask before personal notes go to free ones (idea).
@@ -91,8 +91,8 @@ Node's own SQLite can search text without a new package (tried on Node 26; `pack
 - **The orb** doesn't change.
 - **The panel** gets one quiet line, the last conversation, to go on with it; and "what did we say about …" finds an older one.
 - **A window of its own**, only when asked for (a button, `/history`): list, search, read, delete. "Continue" closes it and opens the panel. One can't type a message there.
-- One history, whoever answered and also from the phone. To go on with the same agent, its own session is opened again (rule 24); with another brain, it gets the last exchanges (idea).
-- Kept on this computer only, readable by the person alone, apart from the activity log (rule 7 stays as it is there). **Off until the person turns it on** (decided); asked once in setup (idea).
+- One history, whoever answered and also from the phone. To go on with the same agent, its own session is opened again (rule 10); with another brain, it gets the last exchanges (idea).
+- Kept on this computer only, readable by the person alone, apart from the activity log (rule 5 stays as it is there). **Off until the person turns it on** (decided); asked once in setup (idea).
 - **Kept until the person deletes them** (decided), with a setting to clear them after 30 or 90 days. One message can be deleted by itself. What looks like a password or a key is hidden before it is kept; that won't catch all.
 - **The agents keep copies of their own.** Checked on 26 December 2026: Claude Code saves conversations started through Orbit's code in `~/.claude/projects`, as Orbit doesn't set the SDK's `persistSession` (default: on).
   Codex and OpenCode have folders for it too; not looked into. So "off", `/private` and "delete" are only true for Orbit's own copy. Decided: `/private` turns the agent's copy off where that can be done (such a
@@ -104,7 +104,7 @@ Node's own SQLite can search text without a new package (tried on Node 26; `pack
 2. Controls by name (`look`, `click`).
 3. A picture, and a place to click.
 
-Which way works is the most useful thing to remember about an app. Scripts are strong and can run unseen: rules 11 and 16, and Orbit says what it did.
+Which way works is the most useful thing to remember about an app. Scripts are strong and can run unseen: rules 3 and 4, and Orbit says what it did.
 
 ## Where a way comes from, most trusted first
 
@@ -120,13 +120,13 @@ Which way works is the most useful thing to remember about an app. Scripts are s
 **3. Starter packs (Ken's idea).** Ways written beforehand for sites and apps that many people use. Another feature than the memory, with notes of the same form.
 - Why: Ken uses Orbit a lot and also tests it, so what is easy for Ken isn't easy for everyone. The memory makes each person's own sites fast; packs make the common ones fast from the first day.
 - Begin with about five: sites change, and somebody has to keep the packs working. For an app with scripts, the pack teaches those and not the clicks.
-- A pack from somebody else is text from outside: rules 3 and 13.
+- A pack from somebody else is text from outside: rules 2 and 15.
 - It isn't "benchmaxing" (getting good at the test and not at the real thing) as long as the results are told apart; see "How we measure".
 
 ## Doing it again
 
 - **Fixed steps do the known part, fast. The model understands the words, fills in the blanks, and takes over when a step fails.** `fastagent do` already runs a list of steps and stops at the first that fails.
-- A way that is "not sure" may be tried again, as the model can take over. One that sends, pays or deletes is only used once the person has confirmed it, **and Allow is still asked every time** (rule 2).
+- A way that is "not sure" may be tried again, as the model can take over. One that sends, pays or deletes is only used once the person has confirmed it, **and Allow is still asked every time** (rule 1).
 
 ## How it knows that a way worked
 
