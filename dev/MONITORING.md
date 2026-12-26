@@ -64,6 +64,15 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - `busy`: milliseconds waited because the provider allowed no more just then; they are part of `ms`. `tokens`: what it used.
 - Without a model: `node dev/fake-model.mjs` is a stand-in that knows `read` and `shop`.
 
+### A way that is used again (the memory's first test)
+
+`ORBIT_BENCH_KEY=… node dev/bench/again.mjs own:MODEL`, with `--tasks`, `--times`, `--keep way.json` and `--way way.json` (a strong model finds the way, a weak one uses it).
+
+- Each job is done without the way, then with it. `WRONG`: the way did what it shouldn't: used for another job, not stopped, or something sent before it stopped.
+- `turns`: answers of the model. The way itself takes none.
+- Results are in `again.jsonl`, not in `bench.jsonl`, so the router doesn't choose by them.
+- Without a model: `node dev/fake-model.mjs 18923`, then `ORBIT_BENCH_URL=http://127.0.0.1:18923/v1 node dev/bench/again.mjs own:stand-in`. It takes about 1.5 minutes, and shows only that the parts work.
+
 ### The whole run
 
 Every word, call and result of each try is in `~/.local/state/orbit-baby/bench-runs/`, one file for a run, one line for a try (`whole` holds them in order).

@@ -1,3 +1,24 @@
+# Handoff: the memory's first test is built, without a real model yet (26 December 2026, night)
+
+Committed on 26 December 2026, not pushed. Only for the benchmark; nothing in Orbit itself changed.
+
+- `dev/bench/again.mjs own:MODEL` does a job once, keeps the steps with the blanks marked (`dev/bench/way.mjs`), and does it again with another example and on changed pages. Tasks: `AGAIN` in `dev/bench/tasks.mjs`. How to run it: [dev/MONITORING.md](dev/MONITORING.md).
+- **Shown**, with a scripted stand-in for the model, the real fastagent and a private browser:
+  - another example: 13 turns of the model without the way, **0 with it**, and the site got the right booking;
+  - "cancel the ferry …", nearly the same words: the way was not used;
+  - a renamed button, and a ticked $20 insurance beside an unchanged one: it stopped with nothing sent, and the stand-in went on from there (11 and 4 turns). With that check taken out, it did buy the insurance;
+  - Allow is asked again before the send; a no ends it, and nobody goes on.
+- **Not shown:** anything about real models. The stand-in was written by somebody who knows the page, so its taking over proves only that the parts fit. Whether it is faster isn't known either: the stand-in thinks for no time, and the hands' part stays the same (about 9 s for 11 steps, nearly all of it fastagent's clicks).
+- **Weak spots seen:**
+  - The wrong turn of the first run ("Book now") is kept and done again each time, and even asks for Allow. Cutting detours isn't built.
+  - Only the same sentence with other details fits. Other wordings need a model.
+  - "The page is as it was" means exactly the same controls. On a real site with news or counters it would often stop for nothing: safe, but not useful. Not measured.
+  - It doesn't see changes in plain text (a price) nor what stands in a field already.
+  - The kept file holds the request's other words and the names of the controls pressed. Fine for our page; for real use that has to be squared with "Limits" in `docs/memory.md`.
+- **Found on the way:** the benchmark takes over fastagent's settings of the person who runs it. With godmode on, as on this computer, fastagent asks nothing before a send, so `asked` in `run.mjs` counts too little. `again.mjs` uses empty settings; `run.mjs` is unchanged, see Measure in `TODO.md`.
+
+---
+
 # Handoff: the benchmark runs the own key, and keeps whole runs (26 December 2026, evening)
 
 Committed on 26 December 2026, not pushed.

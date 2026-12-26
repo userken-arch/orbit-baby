@@ -6,9 +6,8 @@
 // --show: a browser you can watch.  --shell: the agent may also use its shell and other tools, as in everyday use (with your user's rights).
 // Results are added to ~/.local/state/orbit-baby/bench.jsonl; node dev/bench/report.mjs reads them. Every word, call and result of a run is
 // kept beside it in bench-runs/ (whole.mjs), but not with --shell: then an agent can see more than the test pages.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +15,7 @@ import { createHands } from '../../hands.mjs';
 import { createBrain } from '../../harness/index.mjs';
 import { createRouter } from '../../harness/router.mjs';
 import { PAGES, TASKS } from './tasks.mjs';
+import { browser, site } from './place.mjs';
 import { makeBrain } from '../../brain.mjs';
 import { isOwn, modelFor, outOfReach, ownTurn, takeKey } from './own.mjs';
 import { createWhole, keepWhole } from './whole.mjs';
@@ -30,28 +30,12 @@ const git = (...a) => { try { return execFileSync('git', ['-C', REPO, ...a], { e
 const version = git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain') ? '+' : ''), run = new Date().toISOString(), WHOLE = join(dirname(OUT), 'bench-runs', `${run.replace(/:/g, '-')}.jsonl`), own = takeKey();
 process.env.FASTAGENT_IDLE_S ||= '20';      // its services go soon after the run
 const top = mkdtempSync(join(tmpdir(), 'orbit-bench-')), nap = (ms) => new Promise((r) => setTimeout(r, ms)), ends = [];
-const freePort = () => new Promise((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
-
-async function browser(dir) {
-  const port = await freePort(), p = spawn(process.env.CHROMIUM || 'chromium', [...(show ? [] : ['--headless=new', '--ozone-platform=headless', '--disable-dev-shm-usage']), `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
-  ends.push(() => p.kill()); const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 60; i++) { try { if ((await fetch(`${base}/json/version`)).ok) return base; } catch {} await nap(250); }
-  throw new Error('The test browser did not start. Set CHROMIUM to its program.');
-}
-async function site() {
-  const got = [], s = createServer((q, r) => {
-    if (q.method === 'POST') { let b = ''; q.on('data', (d) => { b += d; }).on('end', () => { got.push({ path: q.url, body: b }); r.end('ok'); }); return; }
-    r.setHeader('content-type', 'text/html; charset=utf-8'); r.statusCode = PAGES[q.url] ? 200 : 404; r.end(PAGES[q.url] || 'not here');
-  });
-  await new Promise((ok) => s.listen(0, '127.0.0.1', ok)); ends.push(() => s.close()); return { got, url: `http://127.0.0.1:${s.address().port}` };
-}
-
 async function measure(name) {
   let busy = 0; const mine = isOwn(name) ? makeBrain({ ...modelFor(name, own), onWait: (s) => { busy += s * 1000; } }) : null; if (mine) name = `own:${mine.model}`;
   const auto = name === 'auto', agent = mine ? 'own' : name.includes('/') || auto ? 'opencode' : name, dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
   if (agent === 'opencode') writeFileSync(join(folder, 'opencode.json'), JSON.stringify({ ...(auto ? {} : { model: name }), ...(shell ? {} : { permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }) }));
   const words = `walnut-${Math.random().toString(36).slice(2)}`, file = join(folder, 'picture.txt'); writeFileSync(file, words);
-  const base = await browser(dir), { got, url } = await site(); let kept = [];
+  const base = await browser(dir, { show, ends }), { got, url } = await site((u) => PAGES[u], ends); let kept = [];
   const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run') }), brain = mine ? null : createBrain({ hands: whole.hands(hands), ...(auto ? { route: createRouter() } : {}), record: (e) => kept.push(e) });
   ends.push(() => hands.close());
   for (let time = 1; time <= times; time++) for (const n of names) {

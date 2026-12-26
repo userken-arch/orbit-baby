@@ -9,7 +9,12 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 - [x] **First, two repairs to the benchmark** (26 December 2026): it also runs the **own key** (`run.mjs own:MODEL`), and it **keeps the whole run** for its own test pages (`bench-runs/`). Never for everyday use: rule 5.
   Tried with stand-ins only. How: [dev/MONITORING.md](dev/MONITORING.md), "The benchmark".
 - [ ] **The same with real models,** before the memory test: a few tries of `own:MODEL` with a free one, on a key made for testing and not Ken's own; and one OpenCode model, once its free limit is back. Read the kept runs: is everything there?
-- [ ] **Orbit's memory, the first test only:** as at the end of [docs/memory.md](docs/memory.md). Show Ken what came of it before anything more is built. Teaching, starter packs and
+- [ ] **Orbit's memory, the first test only:** as at the end of [docs/memory.md](docs/memory.md). Built and tried with a stand-in (26 December 2026, top of `HANDOFF.md`). **Still open, all with real models**, on a key made for testing:
+  - `node dev/bench/again.mjs own:MODEL --times 3`: is the second time right, with fewer turns, and clearly faster?
+  - `own:STRONG --tasks ferry --keep way.json`, then `own:WEAK --way way.json`: does the weak one pass `ferry-again` with the way, where it fails without?
+  - `ferry-changed` and `ferry-extra`: does a real model go on rightly after the stop, and leave the insurance out?
+  - The agents (OpenCode, Claude Code) aren't connected to `again.mjs`; only the own key is.
+  Show Ken what came of it before anything more is built. Teaching, starter packs and
   "Did that work?" wait for it.
 
 ## Build
@@ -49,6 +54,7 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Measure
 
+- [ ] **The benchmark runs with the person's own fastagent settings.** With godmode on, nothing is asked before a send. Give `run.mjs` empty settings as in `again.mjs` (`XDG_CONFIG_HOME`), after checking that OpenCode and the others still find their sign-in; then measure again, as `asked` and the times change.
 - [ ] **Rule 6, the first experiment:** the list of tool names (`byName`) always, against only after a wrong name. One weak model and a strong one, both through OpenCode (Claude Code never gets that list, so Opus there would measure nothing), `--times 3`.
   Look first whether Orbit can add to an error that OpenCode writes. Ask Ken before the Opus runs: they use Ken's limit. Then: a slip that comes back in several sessions is remembered for that
   model, and the hint comes at the start until it isn't needed (rule 6).

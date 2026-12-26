@@ -173,6 +173,8 @@ Which way works is the most useful thing to remember about an app. Scripts are s
 
 ## The first test
 
+**State, 26 December 2026:** built for the benchmark (`dev/bench/again.mjs`) and tried with a scripted stand-in only. 1 and 4 work as far as code goes; 2 took no turns of the model; "clearly faster", 3 and a real model taking over are open. See `HANDOFF.md`.
+
 One awkward web page of our own, one task. Small on purpose: teaching, packs, looking under clicks and asking are four features, and none is worth building if this fails.
 
 1. **Orbit does it once**, and the steps are kept, with the blanks marked.
