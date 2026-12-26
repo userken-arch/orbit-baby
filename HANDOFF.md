@@ -1,4 +1,14 @@
-# Handoff: rules for agents, and nothing allowed unseen (26 December 2026, latest)
+# Handoff: the benchmark runs the own key, and keeps whole runs (26 December 2026, evening)
+
+Committed on 26 December 2026, not pushed.
+
+- `run.mjs own:MODEL` runs Orbit's own loop (`dev/bench/own.mjs`), with a key made for testing; the saved key is never looked for. Every word, call and result is kept in `bench-runs/` (`dev/bench/whole.mjs`), never in everyday use.
+- Tried with a stand-in model and a stand-in agent, through the real fastagent and a private browser. **No real model yet**: OpenCode's free limits were used up. That is next in [TODO.md](TODO.md), then the memory test.
+- Seen, not changed: agents can still reach the person's apps during a run; see Measure in `TODO.md`.
+
+---
+
+# Handoff: rules for agents, and nothing allowed unseen (26 December 2026)
 
 Committed on 26 December 2026, not pushed.
 

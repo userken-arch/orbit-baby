@@ -56,6 +56,21 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - Free models have limits, and OpenCode's free ones share one. When it is reached the run stops there and what it hit isn't recorded: 6 tasks for two models
   after an hour of everyday use were already too many on 26 December 2026 (back after about an hour).
 
+### A model with a key (Orbit's own loop)
+
+`ORBIT_BENCH_KEY=… node dev/bench/run.mjs own:MODEL`, or `ORBIT_BENCH_URL=http://127.0.0.1:11434/v1` for a server of one's own. The key saved in Orbit is never used.
+
+- The person's apps and screen are refused in code, and counted in `strayed`. The agents aren't held to this, so compare the two with care.
+- `busy`: milliseconds waited because the provider allowed no more just then; they are part of `ms`. `tokens`: what it used.
+- Without a model: `node dev/fake-model.mjs` is a stand-in that knows `read` and `shop`.
+
+### The whole run
+
+Every word, call and result of each try is in `~/.local/state/orbit-baby/bench-runs/`, one file for a run, one line for a try (`whole` holds them in order).
+For the own key: as the model got them, Orbit's notes included, but before older results are shortened. For an agent: what went through Orbit's hands, and its last words.
+Not kept: anything with `--shell`; and what an agent saw, wrote or said once it had looked past the test pages (`left` says what is missing).
+Only the benchmark does this. Never use `whole.mjs` in Orbit itself.
+
 ## Which model is it, and the router
 
 `harness/router.mjs` picks the free model for OpenCode and changes to the next one in the same session when a limit is reached, a provider fails, or
@@ -76,5 +91,5 @@ A new free model: `node dev/bench/run.mjs NAME`, and from its first passed task 
 
 - Instructions of the person's own (`AGENTS.md`, `CLAUDE.md`) can send an agent to the `fastagent` shell command. Then its questions show in the corner and not
   on the orb, and the record can't tell waiting from working. `acp.mjs` now says once in each session to use the tools; `claude.mjs` refuses the command.
-- Own-key mode (`agent.mjs`) isn't recorded yet.
+- Own-key mode (`agent.mjs`) isn't in the everyday record yet; the benchmark does measure it.
 - ACP has no word for "this failed inside": a new agent may need a line in `ending()` in `acp.mjs`.

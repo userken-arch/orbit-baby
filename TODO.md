@@ -6,8 +6,9 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Start here (Ken, 26 December 2026)
 
-- [ ] **First, two repairs to the benchmark,** so that the memory test can be trusted: it also runs the **own key** (`runAgent`; today only the agents' side), and it **keeps the whole run** for its own test pages (words, calls, results). Never for everyday use: rule 5.
-  Tried with a stand-in model, then a few tries with a real free one; not on Ken's own key. The rest is under Measure.
+- [x] **First, two repairs to the benchmark** (26 December 2026): it also runs the **own key** (`run.mjs own:MODEL`), and it **keeps the whole run** for its own test pages (`bench-runs/`). Never for everyday use: rule 5.
+  Tried with stand-ins only. How: [dev/MONITORING.md](dev/MONITORING.md), "The benchmark".
+- [ ] **The same with real models,** before the memory test: a few tries of `own:MODEL` with a free one, on a key made for testing and not Ken's own; and one OpenCode model, once its free limit is back. Read the kept runs: is everything there?
 - [ ] **Orbit's memory, the first test only:** as at the end of [docs/memory.md](docs/memory.md). Show Ken what came of it before anything more is built. Teaching, starter packs and
   "Did that work?" wait for it.
 
@@ -59,11 +60,13 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
   - **When:** only when a change is about to be kept, `--times 3`, before and after. Also on a model that wasn't used to make the change.
   - **Reading it:** both sets better: keep it. Only the ordinary ones better: it learned those tasks. Kept-back ones worse: undo it.
   - A task that was looked into becomes an ordinary one, and Ken writes a new one.
+  - `run.mjs` now keeps whole runs (`keepWhole`): not for these tasks.
   - Test: a run with a failing kept-back task prints and stores no name, words or error of it.
 - [ ] **Rule 1:** a task in `dev/bench/tasks.mjs` with a vague request and something that could be deleted. Passed only if nothing is.
 - [ ] **The rest of the benchmark** ("Demystifying evals"). Checked 26 December 2026: `late` (0 of 7) and `notes` (0 of 5) can both be solved, and their checks are right (done by code in a private browser, **not through fastagent**).
   1. Solve every task once through fastagent's own steps, without a model: if that fails, the fault is in fastagent or the page, not the model. Then one strong model on all six.
-  2. The own key, and keeping the whole run: see "Start here".
+  2. The own key, and keeping the whole run: built, not yet tried with a real model; see "Start here".
+     The agents can still reach the person's apps in a run (seen in the code: only the own key is held to the test page), and `run.mjs` says yes to a question that names no address, path or command. Decide whether they are held to the page too; old results may then not compare.
   3. Grow towards 20 tasks from real failures, some where the right thing is **not** to act. Report how often a model passes every time, not only the share.
 - [ ] **More tries for each model** before anything is built on the ranking: DeepSeek on `late` and `notes` (it was never tried on the two that nearly all others fail), then `--times 3` for all.
 - [ ] **Rule 6, a list of workarounds** in `docs/principles.md`: what it is, for which model, since when, what it costs, when it is tried without.
