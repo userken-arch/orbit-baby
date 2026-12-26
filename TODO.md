@@ -6,6 +6,8 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Start here (Ken, 26 December 2026)
 
+- [ ] **Agents in the benchmark are held to the test page** (`pageOnly`), before anybody measures one again: a `screenshot` goes to the model's provider and shows the person's whole screen. Mark old results as made without this. Seen 26 December 2026, see `HANDOFF.md`.
+- [ ] **`late` again, once fastagent can choose from an ordinary list** (`HANDOFF.md`, top). Until then its results don't count in the router's ranking.
 - [x] **First, two repairs to the benchmark** (26 December 2026): it also runs the **own key** (`run.mjs own:MODEL`), and it **keeps the whole run** for its own test pages (`bench-runs/`). Never for everyday use: rule 5.
   Tried with stand-ins only. How: [dev/MONITORING.md](dev/MONITORING.md), "The benchmark".
 - [ ] **The same with real models,** before the memory test: a few tries of `own:MODEL` with a free one, on a key made for testing and not Ken's own; and one OpenCode model, once its free limit is back. Read the kept runs: is everything there?

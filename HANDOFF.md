@@ -1,3 +1,18 @@
+# Handoff: why `late` fails, and pictures of the screen (26 December 2026, late)
+
+One real run of Jais (36B) on `notes` and `late`, read step by step, then the same steps without a model.
+
+- **`late` is not the models' fault, at least not alone.** Wishes for fastagent (rule 15), each repeated without a model:
+  1. `fill_form` with `choose` on an ordinary `<select>`: `no option "Friday" under that question`, after 8 s, though `look` shows Friday in that list. The same whether the label is around the list or beside it. The first field was filled.
+  2. `type` with the number of a `<select>` as target typed into **another field** (the name became `AminaFriday`) and answered `typed 6 chars`, ok. It should choose, or refuse and say how.
+  3. `look` doesn't show what stands in a field or which option is chosen, so the model couldn't see either fault.
+  The site got `["AminaFriday","Monday"]`. Until this is mended, don't count `late` against a model; the router's ranking does.
+- **`notes` is the model's own:** with the answer on the page, Jais pressed the button that the page told it to press, four times.
+- **A benchmark run can send a picture of the person's screen to the model's provider.** The agents get `screenshot`, and without `app` that is the whole screen. Jais took one in each task. Don't measure agents until they are held to the test page, as the own key is (`pageOnly` in `dev/bench/own.mjs`).
+- Muse Ember couldn't be tried: OpenCode's free limit. When a run stops that early, `run.mjs` names a file in `bench-runs/` that doesn't exist.
+
+---
+
 # Handoff: the memory's first test is built, without a real model yet (26 December 2026, night)
 
 Committed on 26 December 2026, not pushed. Only for the benchmark; nothing in Orbit itself changed.
