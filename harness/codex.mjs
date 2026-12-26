@@ -13,7 +13,8 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { asksItself } from './claude.mjs';
-import { MAX_ASK, seen, startOnly } from './words.mjs';
+import { createSteps, exited, wrong } from './steps.mjs';
+import { inParts, MAX_ASK, seen } from './words.mjs';
 
 const POSIX = process.platform !== 'win32';
 const MAX_LINE = 64_000_000;   // one JSON line: an unterminated one is dropped (and the session ended) past this, never retained without bound
@@ -34,6 +35,11 @@ const inner = (c) => String(c).replace(/^\S*sh -l?c (['"]?)([^]*)\1$/, '$2');
 const DID = { add: 'Create', delete: 'Delete', update: 'Change' };
 const name = (p) => String(p).split(/[\\/]/).pop();
 
+function ending(i) {
+  const bad = i.status === 'failed' || i.status === 'declined' || (Number.isInteger(i.exitCode) && i.exitCode !== 0) || Boolean(i.error);
+  if (!bad) return { ok: true };
+  return { ok: false, error: Number.isInteger(i.exitCode) && i.exitCode !== 0 ? exited(i.exitCode, i.aggregatedOutput) : wrong(i.error?.message) || i.status };
+}
 export function statusOf(item) {
   switch (item.type) {
     case 'commandExecution': return `Running ${line(inner(item.command))}`;
@@ -69,7 +75,7 @@ export function readAsk(method, p, item, { cwd, hands } = {}) {
     if (!changes.length) return { ...answers, text: null, why: 'to change files' };
     const did = (c) => `${DID[c.kind?.type] || 'Change'} ${c.path}${c.kind?.move_path ? `, and move it to ${c.kind.move_path}` : ''}`;
     // Every file first, then what changes in them: a long first change must not hide the other files.
-    return { ...answers, text: startOnly(words(changes.length > 1 ? 'Let Codex change these files?' : 'Let Codex change this file?', changes.map(did).join('\n'), says(p.reason)), words(changes.map((c) => c.diff).filter(Boolean).join('\n\n'))) };
+    return { ...answers, text: inParts(words(changes.length > 1 ? 'Let Codex change these files?' : 'Let Codex change this file?', changes.map(did).join('\n'), says(p.reason)), words(changes.map((c) => c.diff).filter(Boolean).join('\n\n'))) };
   }
   if (method === 'item/permissions/requestApproval') {
     const { network, fileSystem: files } = p.permissions || {}, none = { permissions: {}, scope: 'turn' };
@@ -106,7 +112,8 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     waiting.set(n, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
     write({ id: n, method, params });
   });
-  const tell = (type, text) => onMessage({ type, text });
+  const tell = (type, text, failed = false) => onMessage({ type, text, ...(failed ? { failed } : {}) });
+  const steps = createSteps(); let model;
   const reviewer = auto ? 'auto_review' : 'user', answered = new Map();        // answered: item id → who let it through, for the activity log
 
   // ---- questions
@@ -117,6 +124,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   function settle(a, result) {        // result: what Codex gets; nothing when it closed the question itself
     asks = asks.filter((x) => x !== a);
     if (result) write({ id: a.rpc, result });
+    if (a.p.itemId) steps.answer(a.p.itemId);
     if (result && a.p.itemId) answered.set(a.p.itemId, result === a.yes ? 'you' : 'refused');
     if (shown === a) { shown = null; onMessage({ type: 'ask_closed', id: a.id }); }
   }
@@ -134,7 +142,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     if (!turn || turn.stopping) return write({ id: rpc, result: a.stop });   // a question with no live turn is a no
     if (a.twice) return write({ id: rpc, result: a.yes });
     if (!a.text) { write({ id: rpc, result: a.no }); return tell('progress', a.text === null && a.why ? `Codex asked ${a.why}. Orbit can't show you what exactly, so the answer was no.` : 'Codex asked for more than can be shown whole, so the answer was no.'); }
-    asks.push({ ...a, rpc, method, p, id: `codex-${randomUUID()}`, snap: snapOf(method, p, items.get(`${p.threadId} ${p.itemId}`)) }); next();
+    asks.push({ ...a, rpc, method, p, id: `codex-${randomUUID()}`, snap: snapOf(method, p, items.get(`${p.threadId} ${p.itemId}`)) }); if (p.itemId) steps.ask(p.itemId); next();
   }
 
   const snapOf = (method, p, item) => { try { return JSON.stringify([method, p, item]); } catch { return ''; } };   // the whole ask, not only the part that fits on screen
@@ -142,7 +150,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   function again(k) {
     for (const a of asks.filter((x) => `${x.p.threadId} ${x.p.itemId}` === k)) {
       const now = readAsk(a.method, a.p, items.get(k), { cwd, hands }), snap = snapOf(a.method, a.p, items.get(k));
-      if (now?.text === a.text && snap === a.snap) continue;
+      if (String(now?.text) === String(a.text) && snap === a.snap) continue;
       const at = asks.indexOf(a); settle(a); if (now?.text) asks.splice(at, 0, { ...a, ...now, snap, id: `codex-${randomUUID()}` }); else write({ id: a.rpc, result: a.no }); next();
     }
   }
@@ -152,7 +160,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   function begin(texts) {
     const t = turn = { id: null, held: null, stopping: false, early: [], over: false };
     request('turn/start', { threadId: thread, input: input(texts), approvalsReviewer: reviewer, ...tighter })
-      .then((r) => started(t, r.turn.id), (e) => finish(t, trouble(e)));
+      .then((r) => started(t, r.turn.id), (e) => finish(t, trouble(e), true));
   }
   function started(t, turnId) {
     if (t.over || t.id) return;
@@ -177,11 +185,11 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     return true;
   }
   const lay = (t) => { if (t.held) { tell('progress', t.held); t.held = null; } };      // it wasn't the last word after all
-  function finish(t, text) {
+  function finish(t, text, failed = false) {
     if (t.over) return;
     t.over = true; clearTimeout(t.timer); if (turn === t) turn = null;
-    settleAll(); items.clear();
-    tell('reply', text);
+    settleAll(); items.clear(); steps.clear();
+    tell('reply', text, failed);
     if (up && later.length) begin(later.splice(0));
   }
 
@@ -195,8 +203,9 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     if (p?.threadId !== thread) return;                       // a helper agent's own thread: only its questions are for the person
     if (method === 'turn/started') { turn ??= { id: null, held: null, stopping: false, early: [], over: false }; return started(turn, p.turn.id); }
     const t = turn; if (!t) return;
+    if (method === 'item/started') steps.begin(p.item.id);
     if (method === 'item/completed' && /^(commandExecution|fileChange|mcpToolCall)$/.test(p.item.type)) {
-      onMessage({ type: 'did', what: p.item.type === 'commandExecution' ? `Running ${inner(p.item.command)}` : statusOf(p.item), by: p.item.status === 'declined' ? 'refused' : answered.get(p.item.id) ?? (auto ? 'auto' : 'rule') }); answered.delete(p.item.id);
+      onMessage({ type: 'did', what: p.item.type === 'commandExecution' ? `Running ${inner(p.item.command)}` : statusOf(p.item), tool: p.item.type === 'mcpToolCall' ? p.item.tool : p.item.type, ...ending(p.item), ...steps.end(p.item.id), by: p.item.status === 'declined' ? 'refused' : answered.get(p.item.id) ?? (auto ? 'auto' : 'rule') }); answered.delete(p.item.id);
     }
     if (method === 'item/started') { const s = statusOf(p.item); if (s) { lay(t); if (!t.stopping) tell('status', s); } }
     else if (method === 'item/completed' && p.item.type === 'agentMessage') {
@@ -207,7 +216,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
       const how = p.turn.status, last = t.held;
       if (how === 'completed') return finish(t, t.stopping ? `Stopped.${t.lost ? ' What you typed last did not reach Codex.' : ''}` : last || 'Codex finished without saying anything.');
       lay(t);
-      finish(t, how === 'interrupted' ? `${t.stopping ? 'Stopped.' : 'Codex was interrupted before it finished.'}${t.lost ? ' What you typed last did not reach Codex.' : ''}` : trouble(p.turn.error));
+      finish(t, how === 'interrupted' ? `${t.stopping ? 'Stopped.' : 'Codex was interrupted before it finished.'}${t.lost ? ' What you typed last did not reach Codex.' : ''}` : trouble(p.turn.error), how !== 'interrupted');
     }
   }
   function read(m) {
@@ -244,6 +253,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
     let s;
     if (resume) { try { s = await r('thread/resume', { threadId: resume, excludeTurns: true, ...set }); } catch (e) { log(`codex: resume failed: ${e.message}`); return end("Codex couldn't open that earlier session: it is gone, or open somewhere else. Start a new one instead."); } }
     else s = await r('thread/start', set);
+    if (typeof s?.model === 'string') model = s.model;
     if (ended) return;
     thread = s.thread.id;
     if (s.approvalPolicy === 'never') tighter.approvalPolicy = 'on-request';
@@ -282,6 +292,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   return {
     get up() { return up; },
     get id() { return id; },
+    get model() { return model; },
     say(text) {
       text = String(text ?? ''); if (!up || !text.trim()) return false;
       if (!turn) begin([text]);

@@ -92,7 +92,7 @@ test('trouble is told in words a person can use', async () => {
 test('a question shows everything, also what tries to hide', () => {
   assert.match(question('Bash', { command: 'ls', dangerouslyDisableSandbox: true }), /dangerouslyDisableSandbox/);
   assert.match(question('Bash', { command: 'a\u202eb\u200b\u001b[2K' }), /a\\u\{202e\}b\\u\{200b\}\\u\{1b\}/);
-  const w = question('Write', { file_path: '/a', content: 'x'.repeat(9000) }, { blockedPath: '/etc/a', cwd: '/w' }); assert.ok(w.length <= 4000); assert.match(w, /^ONLY PART IS SHOWN[^]*Outside the folder it works in: \/etc\/a\n\/a\n/);
+  const w = question('Write', { file_path: '/a', content: 'x'.repeat(9000) }, { blockedPath: '/etc/a', cwd: '/w' }); assert.equal(w.length, 3); assert.ok(w.every((p) => p.length <= 3700 && /^PART \d OF 3[^]*Outside the folder it works in: \/etc\/a\n\/a\n/.test(p))); assert.equal(w.join('').match(/x{9,}/g).join('').length, 9000, 'all of it');
   assert.equal(question('Bash', { command: `ls ${'x'.repeat(9000)}; rm -rf ~` }), null, 'a command is shown whole or not at all');
   const at = (blockedPath) => question('Edit', { file_path: 'f' }, { blockedPath, cwd: '/w/a' }); assert.match(at('/etc'), /Outside the folder it works in: \/etc/); assert.match(at('/w/ab'), /Outside/); assert.doesNotMatch(at('/w/a/..x'), /Outside/);
   assert.equal(doing('mcp__fastagent__open_page'), 'Using the screen: open page');
@@ -107,5 +107,12 @@ test('auto mode: asked for, insisted on, and every tool call is logged with who 
   await s.push({ type: 'system', subtype: 'permission_denied', tool_use_id: 'b' });
   await s.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a' }, { type: 'tool_result', tool_use_id: 'b', is_error: true }] } });
   assert.deepEqual(s.out.filter((m) => m.type === 'did').map((m) => [m.what, m.by]), [['Running mkdir x', 'auto'], ['Running rm -rf y', 'refused']]);
+  assert.deepEqual(s.out.filter((m) => m.type === 'did').map((m) => [m.tool, m.ok, typeof m.ms]), [['Bash', true, 'number'], ['Bash', false, 'number']]);
   s.h.close();
+});
+
+test("fastagent run from a shell is told apart from a mention of it", async () => {
+  const { runsFastagent } = await import('../harness/claude.mjs');
+  for (const c of ['fastagent click Submit', 'CDP_BASE=http://127.0.0.1:9222 fastagent eval "1"', 'export CDP_BASE=x; fastagent eval "1"', 'sleep 2; fa open https://example.com', '~/.local/bin/fastagent snap', 'true && timeout 5 fastagent shot']) assert.ok(runsFastagent(c), c);
+  for (const c of ['grep -r fastagent .', 'cd ~/Projects/fastagent && git log', 'ls ~/Projects/fastagent docs', 'which fastagent', 'git commit -m "fix fa link"']) assert.ok(!runsFastagent(c), c);
 });

@@ -52,11 +52,18 @@ pub fn ask(q: &str, about: Option<&str>, history: &[(String, String)], fresh: bo
     let (say, parts) = channel(); let stop = Arc::new(AtomicBool::new(false)); let s = stop.clone(); let line = Arc::new(Mutex::new(None)); let l = line.clone();
     let turns: Vec<Value> = history.iter().flat_map(|(q, a)| [json!({ "role": "user", "content": q }), json!({ "role": "assistant", "content": a })]).collect();
     let body = json!({ "q": q, "about": about, "history": turns, "act": true, "fresh": fresh }).to_string();
-    thread::spawn(move || { if let Err(e) = talk(&body, &say, &s, &l) { let _ = say.send(Part::Error(e)); } let _ = say.send(Part::End); });
+    thread::spawn(move || { if let Err(e) = post("/api/ask", &body).and_then(|c| talk(c, &say, &s, &l)) { let _ = say.send(Part::Error(e)); } let _ = say.send(Part::End); });
     Asked { parts, stop, line }
 }
-fn talk(body: &str, say: &Sender<Part>, stop: &AtomicBool, line: &Mutex<Option<TcpStream>>) -> Result<(), String> {
-    let c = post("/api/ask", body)?; *line.lock().unwrap() = c.try_clone().ok(); if stop.load(SeqCst) { let _ = c.shutdown(std::net::Shutdown::Both); return Ok(()); } let _ = c.set_read_timeout(Some(Duration::from_millis(300)));
+/// A turn begun on the phone, told as one of our own. Letting go of it is Stop, there too.
+pub fn follow(id: u64) -> Asked {
+    let (say, parts) = channel(); let stop = Arc::new(AtomicBool::new(false)); let s = stop.clone(); let line = Arc::new(Mutex::new(None)); let l = line.clone();
+    thread::spawn(move || { let open = call(&format!("GET /api/follow?id={id}")).and_then(|mut c| { write!(c, "\r\n").map_err(|e| e.to_string())?; Ok(c) });
+        if let Err(e) = open.and_then(|c| talk(c, &say, &s, &l)) { let _ = say.send(Part::Error(e)); } let _ = say.send(Part::End); });
+    Asked { parts, stop, line }
+}
+fn talk(c: TcpStream, say: &Sender<Part>, stop: &AtomicBool, line: &Mutex<Option<TcpStream>>) -> Result<(), String> {
+    *line.lock().unwrap() = c.try_clone().ok(); if stop.load(SeqCst) { let _ = c.shutdown(std::net::Shutdown::Both); return Ok(()); } let _ = c.set_read_timeout(Some(Duration::from_millis(300)));
     let mut r = BufReader::new(c); let (mut line, mut head) = (vec![], true);
     loop {
         if stop.load(SeqCst) { return Ok(()); }        // dropping the connection stops the model too
@@ -81,29 +88,33 @@ fn talk(body: &str, say: &Sender<Part>, stop: &AtomicBool, line: &Mutex<Option<T
 
 /// A question to the person, both kinds from fastagent: about a step of Orbit's own task, or Claude Code's through the chat link.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Question { pub id: Value, pub text: String, pub from: From, pub who: String }
+pub struct Question { pub id: Value, pub text: String, pub from: From, pub who: String, /** Only a part of it: a yes brings the next part. */ pub more: bool }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum From { Task, Claude }
-fn asked(a: &Value, from: From) -> Option<Question> { Some(Question { id: a.get("id")?.clone(), text: a["text"].as_str()?.to_owned(), from, who: a["who"].as_str().unwrap_or(match from { From::Task => "Orbit", From::Claude => "Claude Code" }).to_owned() }) }
+fn asked(a: &Value, from: From) -> Option<Question> { Some(Question { id: a.get("id")?.clone(), text: a["text"].as_str()?.to_owned(), from, who: a["who"].as_str().unwrap_or(match from { From::Task => "Orbit", From::Claude => "Claude Code" }).to_owned(), more: a["more"] == true }) }
+/// A turn begun on the phone: which, what was asked, and whether the conversation was started afresh with it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Remote { pub id: u64, pub q: String, pub fresh: bool }
 /// Follows the server's events for as long as the program runs. Only changes are sent; a lost line means nothing is asked.
-pub fn questions() -> Receiver<Option<Question>> {
+pub fn events() -> Receiver<(Option<Question>, Option<Remote>)> {
     let (say, hear) = channel();
-    thread::spawn(move || { let mut last = None; loop {
+    thread::spawn(move || { let mut last = (None, None); loop {
         if let Ok(mut c) = call("GET /api/events") {
             if write!(c, "\r\n").is_ok() {
                 for l in BufReader::new(c).lines() {
-                    let Ok(l) = l else { break }; let Some(q) = l.strip_prefix("data: ").map(question) else { continue };
-                    if q != last { last = q.clone(); if say.send(q).is_err() { return; } }
+                    let Ok(l) = l else { break }; let Some(now) = l.strip_prefix("data: ").map(event) else { continue };
+                    if now != last { last = now.clone(); if say.send(now).is_err() { return; } }
                 }
             }
         }
-        if last.take().is_some() && say.send(None).is_err() { return; }
+        if last.0.take().is_some() && say.send((None, last.1.clone())).is_err() { return; }
         thread::sleep(Duration::from_secs(3));
     } });
     hear
 }
-fn question(state: &str) -> Option<Question> {
-    let v: Value = serde_json::from_str(state).ok()?; asked(&v["claude"]["ask"], From::Claude)
+fn event(state: &str) -> (Option<Question>, Option<Remote>) {
+    let Ok(v) = serde_json::from_str::<Value>(state) else { return (None, None) }; let r = &v["remote"];
+    (asked(&v["claude"]["ask"], From::Claude), r["id"].as_u64().map(|id| Remote { id, q: r["q"].as_str().unwrap_or("").to_owned(), fresh: r["fresh"] == true }))
 }
 /// The person's own yes or no. Says whether it got there: a no that is lost must not look like one that was given.
 pub fn answer(q: &Question, allow: bool) -> Receiver<bool> {
@@ -190,10 +201,11 @@ fn close(c: &[char], from: usize, n: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{like_a_key, markup, question, From};
+    use super::{event, like_a_key, markup, From};
     #[test] fn a_question_is_read_from_the_state_and_nothing_else_is_one() {
-        let q = question(r#"{"claude":{"ask":{"id":7,"text":"Send it?"}}}"#).unwrap(); assert_eq!((q.id.as_i64(), q.text.as_str(), q.from), (Some(7), "Send it?", From::Claude));
-        for no in [r#"{"claude":{"ask":null}}"#, r#"{"claude":{"ask":{"text":"no id"}}}"#, r#"{"claude":{"ask":{"id":1}}}"#, "{", ""] { assert_eq!(question(no), None, "{no}"); }
+        let q = event(r#"{"claude":{"ask":{"id":7,"text":"Send it?"}}}"#).0.unwrap(); assert_eq!((q.id.as_i64(), q.text.as_str(), q.from), (Some(7), "Send it?", From::Claude));
+        for no in [r#"{"claude":{"ask":null}}"#, r#"{"claude":{"ask":{"text":"no id"}}}"#, r#"{"claude":{"ask":{"id":1}}}"#, "{", ""] { assert_eq!(event(no), (None, None), "{no}"); }
+        let r = event(r#"{"remote":{"id":5,"q":"play it","fresh":false}}"#).1.unwrap(); assert_eq!((r.id, r.q.as_str(), r.fresh), (5, "play it", false));
     }
     #[test] fn a_key_is_known_for_one() {
         for yes in ["gsk_0123456789abcdefghij", " sk-ant-api03-abcdef_ghij-klm\n", "sk-or-v1-0123456789abcdef"] { assert!(like_a_key(yes), "{yes}"); }

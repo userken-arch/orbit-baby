@@ -11,12 +11,13 @@ import { createMcp } from './mcp.mjs';
 import { createChatLink } from './chatlink.mjs';
 import { findFastagent } from './fastagent.mjs';
 import { guarded, NOT_PASSED_ON } from './guard.mjs';
+import { MAX_ASK } from './harness/words.mjs';
 
 const FOR_CLAUDE = new Set(['reply', 'wait_for_person']);      // tools for a session that is talked to through the panel
 const ABOUT_PANEL = /\s*The person can also type to you in Orbit Baby's panel[^]*$/;
 export const runFolder = (env = process.env, platform = process.platform) => (platform !== 'win32' && env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, 'orbit-baby-hands') : null);
 
-export function createHands({ cdpBase, dir = runFolder(), command = findFastagent, linkMs = 2000, askMs = 180_000 }) {
+export function createHands({ cdpBase, dir = runFolder(), command = findFastagent, linkMs = 2000, askMs = 180_000, god = () => false }) {
   let asks = !!dir; if (asks) try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { asks = false; }
   const mcp = createMcp({ command, env: { CDP_BASE: cdpBase, FASTAGENT_CHAT: asks ? '1' : '0', FASTAGENT_FACE: '0', ORBIT_BABY_API_KEY: undefined, ...NOT_PASSED_ON, ...(asks ? { FASTAGENT_RUN: dir } : {}) } });
   let link = null, question = null, tell = null;
@@ -25,6 +26,7 @@ export function createHands({ cdpBase, dir = runFolder(), command = findFastagen
   // Orbit's own question. Only 'allow' is a yes: no listener, no answer in time and Stop are not.
   const ask = (text, signal) => new Promise((done) => {
     if (!tell || signal?.aborted) return done(signal?.aborted ? 'cancelled' : 'no_answer');
+    if (god()) return done('allow');
     const id = `orbit-${randomUUID()}`, end = (said) => { clearTimeout(timer); signal?.removeEventListener('abort', gone); if (question?.id === id) set(null); done(said); };
     const gone = () => end('cancelled'), timer = setTimeout(() => end('no_answer'), askMs); signal?.addEventListener('abort', gone, { once: true });
     set({ id, text, own: (allow) => end(allow ? 'allow' : 'deny') });
@@ -32,7 +34,7 @@ export function createHands({ cdpBase, dir = runFolder(), command = findFastagen
   // The socket is there once the server has answered, so this is quick; a fastagent from before the chat link never has one.
   async function join_() {
     link ??= createChatLink({ path: join(dir, 'fastagent-chat.sock'), retryMs: 250,
-      onMessage: (m) => { if (m.type === 'ask' && (!tell || !running)) link.send({ type: 'answer', id: m.id, allow: false }); else if (m.type === 'ask') set({ id: m.id, text: m.text.slice(0, 400) + (m.text.length > 400 ? '… (cut short: there is more)' : '') }); else if (m.type === 'ask_closed' && question?.id === m.id) set(null); },
+      onMessage: (m) => { if (m.type === 'ask' && (!tell || !running)) link.send({ type: 'answer', id: m.id, allow: false }); else if (m.type === 'ask' && god()) link.send({ type: 'answer', id: m.id, allow: true }); else if (m.type === 'ask' && m.text.length > MAX_ASK) link.send({ type: 'answer', id: m.id, allow: false }); else if (m.type === 'ask') set({ id: m.id, text: m.text }); else if (m.type === 'ask_closed' && question?.id === m.id) set(null); },
       onChange: (up) => { if (!up && question && !question.own) set(null); } });
     for (const end = Date.now() + linkMs; !link.up && Date.now() < end;) await new Promise((r) => setTimeout(r, 15));
   }

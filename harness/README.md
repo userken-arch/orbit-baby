@@ -19,6 +19,7 @@ const h = createX({ cwd, hands, resume, onMessage, onChange, log, ...forTests })
 | Out | |
 |---|---|
 | `h.up` | can it take a message now? |
+| `h.model` | the model it says it uses, if it says so |
 | `h.id` | the session's id, once known, for `resume` |
 | `h.say(text)` | the person's words. `false` when they were not taken, so words are never lost in silence |
 | `h.send(m)` | the person's buttons: `{type:'stop'}` and `{type:'answer', id, allow}` |
@@ -30,11 +31,12 @@ Messages are the ones `chatlink.mjs` already uses, so the panel and the orb need
 |---|---|
 | `status` | what it is doing now, in a few plain words ("Running npm test"). The next one replaces it |
 | `progress` | its own words while it works |
-| `reply` | the answer that ends a turn. Exactly one for each turn, also after a stop or a failure |
-| `ask` | `{ id, text }`, Allow / Don't. `id` is a string and is never used twice. One at a time: the next comes when this one is closed |
+| `reply` | the answer that ends a turn. `failed: true` when it is only the reason that it could not be done. Exactly one for each turn, also after a stop or a failure |
+| `did` | a finished step, for the activity log: `{ what, by, tool, ok, error, ms, waited }` (`steps.mjs` measures and shortens). A failed step says so also when the agent calls it completed; one that was still running when the turn ended is `not finished`. Never the person's words |
+| `ask` | `{ id, text }`, Allow / Don't. `text` is a list when it comes in parts. `id` is a string and is never used twice. One at a time: the next comes when this one is closed |
 | `ask_closed` | `{ id }`, the question is over, whoever ended it |
 
-`index.mjs` chooses the harness and runs one turn at a time. The `hands` it gives are `bridge.mjs`: a pipe to the fastagent Orbit already runs, so that
+`watch.mjs` notices a turn that gets nowhere. `index.mjs` chooses the harness and runs one turn at a time. The `hands` it gives are `bridge.mjs`: a pipe to the fastagent Orbit already runs, so that
 `guard.mjs` stands in front of every harness, fastagent's questions reach the orb, and two brains never move the pointer at once.
 `dev/check-claude.mjs` tries the whole chain with the real Claude Code and fastagent, in a browser to spare.
 
@@ -43,7 +45,8 @@ Messages are the ones `chatlink.mjs` already uses, so the panel and the orb need
 1. **Only the person allows.** A question is answered by `h.send({type:'answer'})` and by nothing else. No answer, a stop, a
    closed session, an unknown id or a question we can't read is a no. `allow` counts only when it is exactly `true`.
 2. **The question says what will happen**: the real command, file or tool with its input, not a summary by the model.
-   When it is too long to show, it says that it was cut.
+   A change to a file that is too long for one question is given as a list of parts; `index.mjs` shows them one after the other, and only a yes to the last
+   is a yes. More than 10 parts, or anything else too long to show whole, is a no.
 3. **Allow means once.** Never send a harness's "always allow", and never start one with its checks switched off.
 4. The person's own settings for that harness stay as they are. Orbit writes to none of its config files.
 5. A message while a turn runs is added to that turn if the harness can do that, and otherwise waits for the next one.

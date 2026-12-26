@@ -43,7 +43,8 @@ test('connects when the socket appears, talks both ways, notices it going, and c
 });
 
 test("Claude Code's question is kept until it is answered or taken back, and goes with the connection", () => {
-  linkEvents.onChange(true); linkEvents.onMessage({ type: 'ask', id: '1', text: 'x'.repeat(500) }); assert.match(state.claude.ask.text, /cut short/);
+  linkEvents.onChange(true); linkEvents.onMessage({ type: 'ask', id: '1', text: 'x'.repeat(500) }); assert.equal(state.claude.ask.text.length, 500, 'whole');
+  linkEvents.onMessage({ type: 'ask', id: '9', text: 'x'.repeat(5000) }); assert.equal(state.claude.ask.id, '1', 'too long to show: never put to the person');
   linkEvents.onMessage({ type: 'status', text: 'reading' }); linkEvents.onMessage({ type: 'ask_closed', id: 'other' }); assert.equal(state.claude.ask.id, '1');
   linkEvents.onMessage({ type: 'ask_closed', id: '1' }); assert.equal(state.claude.ask, null);
   linkEvents.onMessage({ type: 'ask', id: '2', text: 'send?' }); linkEvents.onChange(false); assert.deepEqual(state.claude, { up: false, ask: null });

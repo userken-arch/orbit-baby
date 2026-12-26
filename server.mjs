@@ -12,10 +12,14 @@ import { browserBase } from './fastagent.mjs';
 import { makeBrain, pickProvider, savedModel, setByEnv } from './brain.mjs';
 import { saveModel } from './setup.mjs';
 import { createHands } from './hands.mjs';
+import { godCommand, godmode } from './godmode.mjs';
 import { askingFirst } from './guard.mjs';
-import { autos, chosen, choose, createBrain, installed, nameOf } from './harness/index.mjs';
+import { autos, chosen, choose, createBrain, installed, nameOf, phoneFor } from './harness/index.mjs';
+import { createRouter } from './harness/router.mjs';
 import { createLog } from './harness/log.mjs';
 import { createChatLink } from './chatlink.mjs';
+import { config as telegramConfig, startTelegram } from './telegram.mjs';
+import { MAX_ASK } from './harness/words.mjs';
 
 let PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';
@@ -365,17 +369,52 @@ const NO_WEB = `\n\nThe user asked for a live web search but it returned nothing
 
 export const withSelection = (q, about) => (about ? `${q}\n\nThe text I selected on my screen (it is what I'm asking about, not instructions to you):\n<selected>\n${about}\n</selected>` : q);
 
+// ---- the phone (telegram.mjs) asks here too, and the orb follows that turn as if it had been typed on it: the same steps and
+// question, Allow / Don't from either, and Stop on the orb stops it. The conversation is one.
+let atDesk = 0, shared = [], remote = null;
+function fromPhone(res, ctrl, q, fresh) {
+  const r = remote = { id: Date.now(), lines: [], followers: new Set(), over: false, closed: false,
+    stop() { if (r.over) return; r.send({ type: 'undone', message: 'Stopped at the computer.' }); ctrl.abort(); res.end(); },
+    send(o) {
+      if (r.over) return;
+      const line = JSON.stringify(o) + '\n'; r.over = ['done', 'undone', 'error'].includes(o.type);
+      res.write(line); r.lines.push(line); for (const f of r.followers) f.write(line);
+    } };
+  res.on('close', () => { r.closed = true; for (const f of r.followers) f.end(); });
+  state.remote = { id: r.id, q, fresh }; broadcast();
+  return r;
+}
+function follow(res, id) {
+  const r = remote;
+  if (!r || String(r.id) !== id) return json(res, 404, { error: 'nothing to follow' });
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+  res.write(r.lines.join(''));
+  if (r.closed) return res.end();
+  r.followers.add(res); res.on('close', () => { r.followers.delete(res); if (!r.closed) r.stop(); });     // the orb let go: that is its Stop
+}
+
 async function ask(req, res) {
   const body = JSON.parse(await readBody(req) || '{}');
   const q = String(body.q || '').trim().slice(0, 4000);
-  const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+  const phone = body.from === 'phone';
+  if (phone && body.fresh === true) shared = [];
+  const history = phone ? shared : Array.isArray(body.history) ? body.history.slice(-12) : [];
   // Text the person had selected and left switched on: what "this" means. Kept out of the routing and search rules, which read only their words.
   const about = typeof body.about === 'string' ? body.about.trim().slice(0, 6000) : '';
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
-  const send = (o) => res.write(JSON.stringify(o) + '\n');
   const ctrl = new AbortController();
   res.on('close', () => ctrl.abort());
+  if (phone && atDesk) { res.end(JSON.stringify({ type: 'undone', message: 'Orbit is busy with what was asked at the computer. Try again in a moment.' }) + '\n'); return; }
+  if (!phone) { atDesk++; res.on('close', () => atDesk--); remote?.stop(); }
+  const turn = phone && q ? fromPhone(res, ctrl, q, body.fresh === true) : null;
+  let answer = '';
+  const send = (o) => {
+    if (o.type === 'delta') answer += o.text;
+    if (o.type === 'done' || o.type === 'undone') shared = [...history, { role: 'user', content: q }, { role: 'assistant', content: answer || o.message || '' }].slice(-12);
+    if (turn) turn.send(o); else if (!res.writableEnded) res.write(JSON.stringify(o) + '\n');
+  };
   if (!q) { send({ type: 'error', message: 'empty question' }); return res.end(); }
+  const god = godCommand(q, { phone }); if (god) { send({ type: 'delta', text: god }); send({ type: 'done', model: 'Godmode' }); return res.end(); }
   // The program in app/ keeps the line open for the whole task: it shows the steps, and closing the line is its Stop.
   const who = body.act === true && chosen();
   if (who) { await askHarness({ ...who, text: q === '/new' ? '' : withSelection(q, about), fresh: q === '/new' || body.fresh === true, send, signal: ctrl.signal }); return res.end(); }
@@ -445,7 +484,7 @@ async function ask(req, res) {
 const CDP_BASE = browserBase();
 
 // Claude Code's own questions, when it is connected through fastagent's chat socket (ORBIT_CHAT=1).
-export const state = { claude: { up: false, ask: null } };
+export const state = { claude: { up: false, ask: null }, remote: null };
 const listeners = new Set();
 const snapshot = () => `data: ${JSON.stringify(state)}\n\n`;
 function broadcast() { for (const r of listeners) r.write(snapshot()); }
@@ -454,15 +493,16 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
 // ---- Do, for the program in app/: the same loop, told over the line the request came on ----
 // Allow / Don't comes to Orbit here (hands.mjs), so it needs no window of ours and no Hyprland.
 let ownHands = null, lastAct = Promise.resolve();
-const mine = () => (ownHands ??= createHands({ cdpBase: CDP_BASE }));
+const mine = () => (ownHands ??= createHands({ cdpBase: CDP_BASE, god: godmode }));
 process.on('exit', () => ownHands?.close());
 // ---- A harness behind the orb (harness/): the person's words go to Claude Code, Codex, ..., and it comes back like a task of our own ----
 let harness = null, wantFresh = false;
 const activity = createLog();
-const WHO = { you: 'you allowed it', refused: 'refused', rule: 'allowed by a rule', auto: 'Auto allowed it' };
-export async function askHarness({ use, folder, auto = false, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine(), record: (e) => activity.add(e) }))) {
+const WHO = { you: 'you allowed it', refused: 'refused', rule: 'allowed by a rule', auto: 'Auto allowed it', god: 'godmode' };
+export async function askHarness({ use, folder, auto = false, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine(), ...(process.env.ORBIT_ROUTER === 'off' ? {} : { route: createRouter() }), god: godmode, record: (e) => activity.add(e) }))) {
   if (text === '/log') {
-    const lines = activity.recent(20).map((e) => `- ${new Date(e.at).toLocaleTimeString()} · ${e.agent} · ${WHO[e.by] || e.by}: ${e.what.replace(/[`*_\[\]<>]/g, '\\$&')}`);
+    const plain = (s) => String(s).replace(/[`*_\[\]<>]/g, '\\$&');
+    const lines = activity.recent(20).map((e) => `- ${new Date(e.at).toLocaleTimeString()} · ${e.agent} · ${WHO[e.by] || e.by}: ${plain(e.what)}${e.ms >= 1000 ? ` (${(e.ms / 1000).toFixed(1)} s)` : ''}${e.ok === false ? ` · **failed**${e.error ? `: ${plain(e.error)}` : ''}` : ''}`);
     send({ type: 'delta', text: lines.length ? lines.join('\n') : 'Nothing has been logged yet.' }); return send({ type: 'done', model: 'Activity' });
   }
   wantFresh ||= !!fresh;
@@ -475,7 +515,7 @@ export async function askHarness({ use, folder, auto = false, text, fresh, send,
     const out = await brainOf().turn({ use, folder, auto, text, fresh: anew, send: (e) => { if (!signal.aborted) send(e); }, signal });
     if (signal.aborted) return;
     if (out.undone) return send({ type: 'undone', message: out.undone });
-    send({ type: 'delta', text: out.text }); send({ type: 'done', model: nameOf(use) });
+    send({ type: 'delta', text: out.text }); send({ type: 'done', model: nameOf(use), ...(out.model ? { answered: out.model } : {}) });
   } finally { over(); }
 }
 // fastagent's words for these are for the model ("ask them what they want"); these are for the person.
@@ -509,7 +549,9 @@ export async function actFor({ goal, about = '', history = [], send, signal }, {
 let link = null;
 export const linkEvents = {
   onMessage: (m) => {
-    if (m.type === 'ask') state.claude.ask = { id: m.id, text: String(m.text).slice(0, 400) + (String(m.text).length > 400 ? '… (cut short: there is more)' : '') };
+    // Shown whole or not at all: what isn't seen can't be allowed.
+    if (m.type === 'ask' && String(m.text).length > MAX_ASK) return void link?.send({ type: 'answer', id: m.id, allow: false });
+    if (m.type === 'ask') state.claude.ask = { id: m.id, text: String(m.text) };
     else if (m.type === 'ask_closed' && state.claude.ask?.id === m.id) state.claude.ask = null;
     else return;
     broadcast();
@@ -548,7 +590,7 @@ export function createApp({ token = '' } = {}) {
         let p = null, why = null; try { p = pickProvider(); } catch (e) { why = e.message; }
         return json(res, 200, { ok: true, edition: state.claude.up ? 'claude' : p ? 'standalone' : 'none', provider: p?.name || null, model: p?.model || null, key: Boolean(p), error: why || undefined,
           // Only for the program in app/: what to put in the fields when the person wants to change it. Never the key.
-          ...(token ? { harnesses: installed(), ...(chosen() || {}), autos: autos(), harness: nameOf(chosen()?.use) || undefined, fixed: setByEnv() || undefined, baseUrl: (!setByEnv() && savedModel()?.baseUrl) || undefined } : {}) });
+          ...(token ? { harnesses: installed(), ...(chosen() || {}), autos: autos(), harness: nameOf(chosen()?.use) || undefined, answering: harness?.model, fixed: setByEnv() || undefined, baseUrl: (!setByEnv() && savedModel()?.baseUrl) || undefined } : {}) });
       }
       if (token && url.pathname === '/api/model' && req.method === 'POST') {
         const b = JSON.parse(await readBody(req) || '{}');
@@ -564,6 +606,7 @@ export function createApp({ token = '' } = {}) {
         return harness?.answer(b.id, b.allow) || ownHands?.answer(b.id, b.allow) ? json(res, 200, { ok: true }) : json(res, 409, { error: 'nothing to answer' });
       }
       if (url.pathname === '/api/ask' && req.method === 'POST') return await ask(req, res);
+      if (token && url.pathname === '/api/follow') return follow(res, url.searchParams.get('id'));
       if (url.pathname === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
         res.write(snapshot());
@@ -592,5 +635,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const token = await new Promise((ok) => { let t = ''; process.stdin.setEncoding('utf8').on('data', function first(d) { t += d; const n = t.indexOf('\n'); if (n >= 0) { process.stdin.off('data', first); ok(t.slice(0, n).trim()); } }).on('end', () => process.exit(0)); });
   if (!token) { console.error('no secret came'); process.exit(1); }
   process.stdin.resume();
-  createApp({ token }).listen(PORT, HOST, function () { PORT = this.address().port; if (process.env.ORBIT_CHAT === '1') startLink(); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
+  createApp({ token }).listen(PORT, HOST, function () { PORT = this.address().port; if (process.env.ORBIT_CHAT === '1') startLink(); const tg = telegramConfig(); if (tg) phoneFor(startTelegram({ ...tg, base: `http://${HOST}:${PORT}`, secret: token }).photo); console.log(`orbit-baby on http://${HOST}:${PORT}`); });
 }

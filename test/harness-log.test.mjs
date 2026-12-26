@@ -123,3 +123,11 @@ test('summary counts ran, without asking, and refused', () => {
   assert.equal(summary([{ by: 'you' }, { by: 'rule' }, { by: 'auto' }, { by: 'auto' }, { by: 'refused' }]), 'Ran 4 steps, 3 without asking, 1 refused');
   assert.equal(summary([{ by: 'refused' }, { by: 'refused' }]), 'Ran 0 steps, 0 without asking, 2 refused');
 });
+
+test('how a step went is kept when known, and a line that ends a turn stays out of the plain list', (t) => {
+  const log = createLog({ env: {}, home: temp(t), now: at });
+  assert.equal(log.add({ ...step('click', 'rule'), turn: 'ab', step: 1, tool: 'click', model: 'm/1', ok: false, error: 'token=abc gone', ms: 12.4, waited: undefined, think: 900, junk: 'x' }), true);
+  assert.equal(log.add({ kind: 'turn', agent: 'codex', mode: 'ask', what: 'stopped', turn: 'ab', steps: 1, bad: 1, ms: 2000 }), true);
+  assert.deepEqual(log.recent(), [{ at: '2026-12-25T10:00:00.000Z', agent: 'codex', mode: 'ask', what: 'click', by: 'rule', turn: 'ab', tool: 'click', model: 'm/1', error: 'token=[hidden] gone', ok: false, step: 1, ms: 12, think: 900 }]);
+  assert.deepEqual(log.recent(9, { all: true }).map((e) => e.kind), [undefined, 'turn']);
+});

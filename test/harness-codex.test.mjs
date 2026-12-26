@@ -155,3 +155,8 @@ test('lines in a shape it does not know are passed over, and a question in one i
   const s = await session(t, { args: tiny(`process.stdout.write('null\\n7\\nnot json\\n'); out({ method: 'item/started', params: { threadId: T } }); out({ method: 'item/started', params: { threadId: T, item: { id: 'g', type: 'fileChange' } } }); out({ method: 'turn/completed' }); out({ id: 9, method: 'item/fileChange/requestApproval' });`) });
   s.h.say('x'); const said = await s.reply(); assert.doesNotMatch(said, /accept/); assert.equal(s.of('ask').length, 0); assert.equal(s.h.up, true);
 });
+
+test('finished steps are told for the log: the tool, how long, and what went wrong', async (t) => {
+  const s = await session(t); s.h.say('ran'); await s.reply();
+  assert.deepEqual(s.of('did').map((m) => [m.what, m.tool, m.ok, m.error, typeof m.ms]), [['Running make', 'commandExecution', true, undefined, 'number'], ['Running make', 'commandExecution', false, 'exit code 2: error: no such file', 'number']]);
+});

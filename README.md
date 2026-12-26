@@ -21,7 +21,13 @@ while a turn runs. How a harness is written: [harness/README.md](harness/README.
 
 **Ask me or Auto** (Claude Code and Codex, in the same Model view). Ask me is the default. In Auto the agent's own safety check decides instead of you;
 fastagent still asks before the screen steps it sees as risky. Each step an agent takes is written to `~/.local/state/orbit-baby/activity.jsonl` with who let
-it through; `/log` shows the last 20. An agent that can run commands could edit that file, so it is for reviewing, not proof.
+it through, how long the model thought and the step took, and what went wrong; `/log` shows the last 20, `node dev/steps.mjs` whole turns. Not kept: what you typed and
+what the agent answered; but a command can hold words of yours (with OpenCode and other ACP agents, what is in quotes is left out). An agent that can run commands could edit that file, so it is for reviewing, not proof.
+
+**Godmode:** `/godmode on` in the panel answers every question yes at once: the agent's, fastagent's and Orbit's. It then sends, posts, pays and deletes
+without asking, also when a page or a mail talks the model into it. It stays on until `/godmode off` (`/godmode` says which); steps then start with GODMODE. Stop still works, script
+addresses are still refused, and a phone can only turn it off. It also sets `"godmode": true` in fastagent's settings, so fastagent
+stops asking in every program that uses it, not only in Orbit.
 
 ## Run
 
@@ -39,6 +45,20 @@ It runs on Hyprland, Sway, KDE Plasma, and GNOME with the extension in `gnome/`.
 followed by `toggle`, and give it a key. Checked on KWin 6.8 without the rest of Plasma; clicking and typing in other apps on KDE is not checked.
 
 In the panel: `Enter` sends, `Esc` closes. Text you have selected goes along while "Sees" says so.
+
+## From your phone (Telegram)
+
+```bash
+node telegram.mjs setup     # make a bot with @BotFather, paste its token, send the shown code to the bot
+node telegram.mjs off       # forget it
+```
+
+Restart Orbit after either. What you write to the bot is asked as if typed in the panel: the orb shows it, its steps and the answer, and a question
+can be answered with **Allow** / **Don't** on either. **Stop** on the orb or `/stop` ends it; `/new` works. Only the paired account is heard. It works while Orbit is running and the computer is awake; a message sent while it was off
+is not carried out later. You write in text only; with an agent (not your own key) you can ask it to send you a screenshot.
+
+Whoever gets into your Telegram account can use this computer through Orbit, and in **Auto** without being asked first. Bot chats are not
+end-to-end encrypted, so Telegram can read what goes through them. The token is kept in `~/.config/orbit-baby/telegram.json`.
 
 ## With your own key
 

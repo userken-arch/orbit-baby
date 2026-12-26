@@ -39,7 +39,7 @@ test('starts a session in the folder, with the hands, and offers no file or term
 test('its last words are the reply; what came before is progress, and tools are a status', () => withAgent({}, async ({ got, turn, heard }) => {
   assert.equal(await turn('work on\nit "now"'), 'The answer.');
   assert.deepEqual(heard('session/prompt')[0].params, { sessionId: 'sess_1', prompt: [{ type: 'text', text: 'work on\nit "now"' }] });
-  assert.deepEqual(got.map((m) => `${m.type}: ${m.text}`), ['status: Thinking', 'status: Writing', 'progress: Let me look.', 'status: Using read', 'status: Reading notes.md', 'status: Writing',
+  assert.deepEqual(got.filter((m) => m.type !== 'did').map((m) => `${m.type}: ${m.text}`), ['status: Thinking', 'status: Writing', 'progress: Let me look.', 'status: Using read', 'status: Reading notes.md', 'status: Writing',
     'progress: First thought.', 'status: Writing', 'reply: The answer.']);
 }));
 
@@ -151,7 +151,7 @@ test('close ends the turn, the agent and what the agent started, even an agent t
 
 test('the words of a question and a status', () => {
   const q = question({ kind: 'edit', content: [{ type: 'diff', path: '/a/one', oldText: 'x', newText: 'y'.repeat(9000) }, { type: 'diff', path: '/a/two', newText: 'z' }] }, 'Cursor');
-  assert.match(q, /Let Cursor change files\?\n\n\/a\/one\n\/a\/two\n\nIn \/a\/one\n- x\n\+ yyy/); assert.ok(q.length <= 4000); assert.match(q, /^ONLY PART IS SHOWN: \d+ more/);
+  assert.equal(q.length, 3); assert.match(q[0], /^PART 1 OF 3\. Nothing[^]*Let Cursor change files\?\n\n\/a\/one\n\/a\/two\n\nIn \/a\/one\n- x\n\+ yyy/); assert.match(q[2], /^PART 3 OF 3, THE LAST[^]*In \/a\/two\n\+ z$/);
   assert.equal(question({ kind: 'execute', rawInput: { command: 'x'.repeat(9000) } }, 'X'), false);
   assert.equal(question({}, 'X'), null); assert.equal(question({ rawInput: {} , kind: 'other' }, 'X'), null);
   assert.equal(question({ title: 'ls -la', kind: 'execute' }, 'Gemini CLI'), 'Let Gemini CLI run a command?\n\nGemini CLI calls it: ls -la');
@@ -161,3 +161,35 @@ test('the words of a question and a status', () => {
   assert.equal(doing({ rawInput: { command: 'npm  test\n' } }), 'Running npm test'); assert.equal(doing({ kind: 'edit', locations: [{ path: '/a/b.js' }] }), 'Editing b.js'); assert.equal(doing({}), 'Using a tool');
   assert.deepEqual(Object.values(AGENTS).map((a) => [a.command, ...a.args].join(' ')), ['opencode acp', 'gemini --acp', 'copilot --acp --stdio', 'cursor-agent acp']);
 });
+
+test('every finished step is told, with what went wrong, how long it took, and nothing the person typed', () => withAgent({}, async ({ h, of, turn }) => {
+  assert.equal(h.model, 'fake/one');
+  const done = turn('steps'); const q = await until(() => of('ask')[0]); await nap(120); assert.equal(h.send({ type: 'answer', id: q.id, allow: true }), true); await done;
+  const did = of('did');
+  assert.deepEqual(did.map((m) => [m.tool, m.ok, m.by, m.error]), [['shell', true, 'rule', undefined], ['shell', false, 'rule', 'exit code 3: ERROR: no tab of its own'], ['execute', false, 'rule', 'Error: click_name: 6 controls match "…"'],
+    ['read', false, 'rule', 'File not found: x'], ['shell', true, 'you', undefined], ['shell', false, 'rule', 'not finished']]);
+  assert.equal(did[0].what, 'Running fa type "…"'); assert.equal(did[2].what, 'Using fastagent: click');
+  assert.ok(did.slice(0, 4).every((m) => m.ms >= 30 && m.ms < 2000 && m.waited === undefined), JSON.stringify(did));
+  assert.ok(did[4].waited >= 100 && did[4].ms < 100, 'the wait for Allow is not its own time');
+  assert.ok(!/secret|diary\b.*Dear|Bank/.test(JSON.stringify(did)));
+}));
+
+test("a step the person refused is told as refused", () => withAgent({}, async ({ h, of, turn }) => {
+  const done = turn('run'); const q = await until(() => of('ask')[0]); h.send({ type: 'answer', id: q.id, allow: false }); await done;
+  assert.deepEqual(of('did').map((m) => [m.by, m.ok]), [['refused', false]]);
+}));
+
+test("an agent with Orbit's hands is told once to use them and not the shell command", () => withAgent({ hands: { command: '/opt/fa', asks: true } }, async ({ turn, heard }) => {
+  await turn('hello a'); await turn('hello b'); const [a, b] = heard('session/prompt').map((m) => m.params.prompt.map((p) => p.text));
+  assert.equal(a.length, 2); assert.match(a[0], /never the `fastagent`/); assert.equal(a[1], 'hello a'); assert.deepEqual(b, ['hello b']);
+}));
+
+test('an answer that is only the reason it could not be done says so', () => withAgent({}, async ({ of, turn }) => {
+  assert.match(await turn('fail'), /on fire/); assert.equal(of('reply')[0].failed, true); await turn('hello'); assert.equal(of('reply')[1].failed, undefined);
+}));
+test('OpenCode is told once how its models call the hands: the exact names and arguments', () => withAgent({
+  hands: { command: '/opt/fa', args: [], asks: true, tools: [{ name: 'open', inputSchema: { properties: { url: {}, new_tab: {} }, required: ['url'] } }, { name: 'look' }] },
+}, async ({ heard, turn }) => {
+  await turn('hello'); await turn('hello'); const [first, second] = heard('session/prompt').map((m) => m.params.prompt);
+  assert.match(first[0].text, /tools\.fastagent\.look\(\{\}\)`\. These are all of them: open\(\{ url, new_tab\? \}\), look\(\)\./); assert.equal(second.length, 1);
+}));

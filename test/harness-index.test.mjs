@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { choose, chosen, createBrain, installed, onPath } from '../harness/index.mjs';
+import { inParts } from '../harness/words.mjs';
 
 const nap = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 function fakeHands() {
@@ -35,6 +36,26 @@ test('questions of the harness and of fastagent come one at a time, and each ans
   assert.deepEqual(h.sent, [{ type: 'answer', id: '1', allow: true }]); assert.deepEqual(asks(), ['brain:1', 'hands:1']);
   s.brain.answer('hands:1', false); assert.deepEqual(s.hands.answers, [['1', false]]); assert.equal(asks().at(-1), null); assert.equal(s.brain.answer('hands:1', true), false);
   h.o.onMessage({ type: 'reply', text: 'ok' }); await p; await s.brain.close();
+});
+test('a long change is shown in parts, and only a yes to the last one is a yes', async () => {
+  const s = setup(); const p = s.go('x'); await nap(20); const h = s.made[0], now = () => s.events.filter((e) => e.type === 'question').at(-1).question;
+  const ask = (id, n) => h.o.onMessage({ type: 'ask', id, text: Array.from({ length: n }, (_, i) => `part ${i + 1}`) });
+  ask('1', 3); assert.deepEqual([now().id, now().text, now().more], ['brain:1', 'part 1', true]);
+  assert.equal(s.brain.answer('brain:1', true), true); assert.deepEqual([now().text, now().more], ['part 2', true]); assert.deepEqual(h.sent, [], 'nothing is allowed yet');
+  assert.equal(s.brain.answer('brain:1', true), false, 'a second press on the first part'); assert.equal(now().text, 'part 2');
+  s.brain.answer(now().id, true); assert.deepEqual([now().text, now().more], ['part 3', undefined]); assert.deepEqual(h.sent, []);
+  s.brain.answer(now().id, true); assert.deepEqual(h.sent, [{ type: 'answer', id: '1', allow: true }]); assert.equal(now(), null);
+  ask('2', 3); s.brain.answer(now().id, true); s.brain.answer(now().id, false); assert.deepEqual(h.sent.at(-1), { type: 'answer', id: '2', allow: false }, "Don't in the middle is a no to all of it"); assert.equal(now(), null);
+  ask('3', 2); s.brain.answer(now().id, true); h.o.onMessage({ type: 'ask_closed', id: '3' }); assert.equal(now(), null, 'closed by the agent halfway'); assert.equal(h.sent.length, 2);
+  ask('4', 11); assert.deepEqual(h.sent.at(-1), { type: 'answer', id: '4', allow: false, tooLong: true }); assert.equal(now(), null);
+  h.o.onMessage({ type: 'reply', text: 'ok' }); await p; await s.brain.close();
+});
+test('parts hold every character, once, whatever is in them', () => {
+  const lines = Array.from({ length: 900 }, (_, i) => `line ${i} 🙂`).join('\n'), emoji = '🙂'.repeat(4000), many = Array.from({ length: 200 }, (_, i) => `/a/file-${i}`).join('\n');
+  const bodies = (parts, top) => parts.map((p, i) => { assert.ok(p.length <= 3700); assert.ok(p.startsWith(`PART ${i + 1} OF ${parts.length}`)); assert.ok(!/[\ud800-\udbff]$/.test(p)); return p.split(`\n\n${top}\n\n`).slice(1).join(`\n\n${top}\n\n`); }).join('');
+  for (const body of [lines, emoji]) assert.equal(bodies(inParts('Change it?', body), 'Change it?'), body);
+  assert.equal(bodies(inParts(`Change these?\n${many}`, lines), 'Change these?'), `Change these?\n${many}\n\n${lines}`, 'a long list of files is in the parts too');
+  assert.equal(inParts('Change it?', 'x'), 'Change it?\n\nx');
 });
 test("fastagent's question told twice is not answered no", async () => {
   const s = setup(); const p = s.go('x'); await nap(20); s.hands.tell({ id: '7', text: 'send?' }); s.hands.tell({ id: '7', text: 'send?' }); assert.deepEqual(s.hands.answers, []);
@@ -142,4 +163,18 @@ test('Stop does not wait for a close that hangs, on a switch or while starting',
     const c = new AbortController(), p = brain.turn({ use: 'claude', folder, text: 'b', send() {}, signal: c.signal }); await nap(30); c.abort();
     assert.deepEqual(await Promise.race([p, nap(500).then(() => 'hung')]), { undone: 'Stopped.' });
   }
+});
+
+test('each step and the end of the turn are recorded; the wait for fastagent\'s Allow is not the step\'s own time', async () => {
+  const kept = [], s = setup({ brain: { record: (e) => kept.push(e) } }); const p = s.go('my private words'); await nap(20); const h = s.made[0]; h.model = 'm/1';
+  s.hands.tell({ id: '1', text: 'send?' }); await nap(60); s.brain.answer('hands:1', true);
+  h.o.onMessage({ type: 'did', what: 'Using click', tool: 'click', by: 'rule', ok: true, ms: 70 }); h.o.onMessage({ type: 'did', what: 'x', by: 'rule', ok: false, error: 'gone', ms: 5 });
+  h.o.onMessage({ type: 'reply', text: 'ok' }); await p; await s.brain.close();
+  assert.equal(kept.length, 3); const [a, b, end] = kept; assert.ok(a.turn && a.turn === b.turn && b.turn === end.turn);
+  assert.deepEqual([a.step, a.model, a.tool, a.ok], [1, 'm/1', 'click', true]); assert.ok(a.waited >= 55 && a.ms <= 15, JSON.stringify(a)); assert.deepEqual([b.step, b.ok, b.error, b.waited, b.ms], [2, false, 'gone', undefined, 5]);
+  assert.deepEqual([end.kind, end.what, end.steps, end.bad], ['turn', 'answered', 2, 1]); assert.ok(!JSON.stringify(kept).includes('private'));
+});
+test('a turn that was stopped is recorded as stopped', async () => {
+  const kept = [], s = setup({ brain: { record: (e) => kept.push(e) } }), c = new AbortController(), p = s.go('x', { signal: c.signal }); await nap(20); c.abort(); await p; await s.brain.close();
+  assert.deepEqual(kept.map((e) => [e.kind, e.what]), [['turn', 'stopped']]);
 });

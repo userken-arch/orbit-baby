@@ -13,12 +13,14 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { asksItself, cleanEnv } from './claude.mjs';
-import { MAX_ASK, seen, startOnly } from './words.mjs';
+import { command as bare, createSteps, exited, wrong } from './steps.mjs';
+import { inWords, isFree, reason } from './router.mjs';
+import { inParts, MAX_ASK, seen } from './words.mjs';
 
 // Another ACP agent is one more line here. `tool` says which of fastagent's tools a question is about, for an agent that marks
-// that itself (never read from a title, which can say anything).
+// that itself (never read from a title, which can say anything). `viaCode`: its models call the tools from a program, and small ones guess the names.
 export const AGENTS = {
-  opencode: { name: 'OpenCode', command: 'opencode', args: ['acp'], site: 'opencode.ai', signIn: 'run: opencode auth login' },
+  opencode: { name: 'OpenCode', viaCode: true, command: 'opencode', args: ['acp'], site: 'opencode.ai', signIn: 'run: opencode auth login' },
   gemini: { name: 'Gemini CLI', command: 'gemini', args: ['--acp'], site: 'geminicli.com', signIn: 'run gemini and sign in there',
     tool: (c) => { const m = c._meta?.['gemini-cli']?.mcp; return m?.server_name === HANDS ? m.tool_name : null; } },
   copilot: { name: 'Copilot CLI', command: 'copilot', args: ['--acp', '--stdio'], site: 'github.com/features/copilot/cli', signIn: 'run copilot and sign in there' },
@@ -36,6 +38,11 @@ const keyOf = (i) => ['command', 'cmd'].find((k) => i && (Array.isArray(i[k]) ? 
 const commandOf = (i) => { const c = i?.[keyOf(i)]; return typeof c === 'string' ? c : Array.isArray(c) ? JSON.stringify(c) : null; };
 const empty = (i) => i == null || i === '' || (typeof i === 'object' && !Object.keys(i).length);
 
+// The tools by their exact names and arguments, as the model has to write them: `open({ url, new_tab? })`.
+export function byName(tools) {
+  const all = list(tools).map((t) => { const need = Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : [], args = Object.keys(t.inputSchema?.properties || {}); return `${t.name}(${args.length ? `{ ${args.map((a) => (need.includes(a) ? a : `${a}?`)).join(', ')} }` : ''})`; });
+  return all.length ? ` They are called inside the \`execute\` tool, without any import or search, like this: \`return await tools.${HANDS}.look({})\`. These are all of them: ${all.join(', ')}. For a web page leave app out: it is only for another program's window. open the page, look at it, then act; target is a number that look gave, or a name. fill_form's fields are like [{ label: "To", value: "x" }, { label: "Day", choose: "y" }].` : '';
+}
 export function doing(call) {
   const command = commandOf(call.rawInput), file = paths(call)[0], title = line(call.title || call.name || '');
   if (command) return `Running ${line(command)}`;
@@ -52,8 +59,18 @@ export function doing(call) {
   return title ? `Using ${title}` : 'Using a tool';
 }
 
+// A finished step for the activity log. OpenCode also calls a command that failed, and code that threw, "completed".
+const textOf = (call) => list(call.content).map((c) => (typeof c.content?.text === 'string' ? c.content.text : '')).filter(Boolean).join('\n');
+function ending(call) {
+  const said = textOf(call), exit = call.rawOutput?.metadata?.exit;
+  if (Number.isInteger(exit) && exit !== 0) return { ok: false, error: exited(exit, said) };
+  if (call.status === 'failed') return { ok: false, error: wrong(typeof call.rawOutput?.error === 'string' ? call.rawOutput.error : said) };
+  return typeof call.rawInput?.code === 'string' && /^Error: /.test(said) ? { ok: false, error: wrong(said) } : { ok: true };
+}
+const did = (call) => { const c = commandOf(call.rawInput); return c ? `Running ${line(bare(c), 200)}` : typeof call.rawInput?.code === 'string' && !/\btools\.\w+\.\w+/.test(call.rawInput.code) ? 'Running code' : doing({ ...call, title: call.name || call.title }); };
+
 const HEAD = { execute: 'run a command', edit: 'change files', delete: 'delete files', move: 'move files', read: 'read files', search: 'search', fetch: 'fetch something from the network', switch_mode: 'change the way it works' };
-// What the agent wants to do, from the tool's real input; null when it doesn't say, false when it can't be shown whole. Its own title is shown as its own words.
+// What the agent wants to do, from the tool's real input; null when it doesn't say, false when it can't be shown whole, a list when a change to files has to be shown in parts. Its own title is shown as its own words.
 export function question(call, name, cwd) {
   const input = call.rawInput, command = commandOf(input), where = command !== null && typeof input.cwd === 'string' ? input.cwd : null;
   const files = paths(call).filter((p) => command === null || (p !== where && p !== cwd));
@@ -67,12 +84,12 @@ export function question(call, name, cwd) {
     call.title && call.title !== command && call.title !== call.name && `${name} calls it: ${call.title}`].filter(Boolean).join('\n\n'));
   const all = [head, body].filter(Boolean).join('\n\n');
   if (all.length <= MAX_ASK) return all;
-  return command === null && code === null && ['edit', 'delete', 'move'].includes(call.kind) ? startOnly(head, body) : false;
+  return command === null && code === null && ['edit', 'delete', 'move'].includes(call.kind) ? inParts(head, body) : false;
 }
 
 // ------------------------------------------------------------------ the session
 export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {},
-  env = process.env, startMs = 60_000, stopMs = 10_000, graceMs = 1500, ...given }) {
+  env = process.env, startMs = 60_000, stopMs = 10_000, graceMs = 1500, route = null, firstMs = 30_000, silentMs = 75_000, ...given }) {
   const known = Object.hasOwn(AGENTS, agent) ? AGENTS[agent] : null;
   if (!known) throw new TypeError(`Orbit doesn't know an agent called ${agent}`);
   if (!isAbsolute(cwd || '')) throw new TypeError('createAcp needs the full path of the folder to work in (cwd)');
@@ -85,7 +102,10 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   let later = [];                     // an ACP session takes one prompt at a time, so these wait for their own turn
   let asks = [], shown = null;        // one question at a time: the panel has room for one
   let status = null, loose = null;    // loose: words that came when no turn was running
-  const waiting = new Map(), calls = new Map();
+  // The person's own instructions for the agent may send it to the shell for this, where no question reaches Orbit. Said once, before their first words.
+  let hint = hands?.asks ? `(A note from Orbit, the program this comes through: for the screen and the browser use the ${HANDS} tools you were given, never the \`fastagent\` or \`fa\` shell command, whatever other instructions say. Only the tools' questions reach the person through Orbit. To attach a file, use fill_form with files.${known.viaCode ? byName(hands.tools) : ''})` : null;
+  const waiting = new Map(), calls = new Map(), steps = createSteps(), decided = new Map();      // the last two: for the activity log
+  let model, own, models = [], modelKey = null;      // the models it can change to, for `route` (router.mjs)
   let gone; const exited = new Promise((ok) => { gone = ok; });
 
   const write = (m) => { if (proc?.stdin.writable) proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`); };
@@ -94,10 +114,15 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
     waiting.set(n, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
     write({ id: n, method, params });
   });
+  const modelIn = (o) => { const v = list(o?.configOptions).find((c) => c.category === 'model')?.currentValue; return typeof v === 'string' ? v : undefined; };
+  function learn(o) {
+    const c = list(o?.configOptions).find((x) => x.category === 'model'); if (!c) return;
+    model = modelIn(o) ?? model; own ??= model; modelKey = c.id; const all = list(c.options).flatMap((x) => (Array.isArray(x.options) ? x.options : [x])).map((x) => x.value).filter((v) => typeof v === 'string'); if (all.length) models = all;
+  }
   const tell = (type, text) => { if (type === 'status' && text === status) return; status = type === 'status' ? text : null; onMessage({ type, text }); };
 
   // ---- questions
-  const outcome = (a, option) => write({ id: a.rpc, result: { outcome: option ? { outcome: 'selected', optionId: option } : { outcome: 'cancelled' } } });
+  const outcome = (a, option, by = option && option === a.yes ? 'you' : 'refused') => { decided.set(a.call, by); steps.answer(a.call); write({ id: a.rpc, result: { outcome: option ? { outcome: 'selected', optionId: option } : { outcome: 'cancelled' } } }); };
   function next() { if (!shown && asks.length) { shown = asks[0]; onMessage({ type: 'ask', id: shown.id, text: shown.text }); } }
   function close(a) { asks = asks.filter((x) => x !== a); if (shown === a) { shown = null; onMessage({ type: 'ask_closed', id: a.id }); } }
   function cancelAll() { const all = asks; asks = []; for (const a of all) { outcome(a); close(a); } }        // ACP's word for a question that is over with the turn
@@ -110,8 +135,8 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
     const why = once.length !== 1 ? "Orbit can only allow one thing, once, and that wasn't among the answers it takes" : a.text === false ? "it is too long to show you whole" : !a.text ? "it didn't say what for" : null;
     if (why) { outcome(a, no); return tell('progress', `${name} asked for permission${a.text ? ` (${line(call.title || doing(call))})` : ''}, and the answer was no: ${why}.`); }
     const hand = hands?.asks === true && known.tool?.(call);
-    if (hand && call.rawInput && typeof call.rawInput === 'object' && asksItself(hand, call.rawInput)) return outcome(a, a.yes);
-    asks.push(a); next();
+    if (hand && call.rawInput && typeof call.rawInput === 'object' && asksItself(hand, call.rawInput)) return outcome(a, a.yes, 'rule');
+    asks.push(a); steps.ask(a.call); next();
   }
 
   // ---- what the agent tells us
@@ -122,10 +147,17 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
     if (typeof c.toolCallId === 'string') calls.set(c.toolCallId, now);
     return now;
   }
+  function log1(callId, call, how) {
+    if (!turn || typeof callId !== 'string') return;
+    turn.acted = true;
+    onMessage({ type: 'did', what: did(call), tool: call.name || call.kind, by: decided.get(callId) ?? 'rule', ...how, ...steps.end(callId) }); decided.delete(callId);
+  }
   const lay = () => { if (turn?.words) { const t = turn.words.text.trim(); turn.words = null; if (t) tell('progress', t); } };      // it wasn't the last word after all
   const settleLoose = () => { if (!loose) return; clearTimeout(loose.timer); const t = loose.text.trim(); loose = null; if (t && !ended) tell('progress', t); };
   function heard(p) {
     const u = p?.update; if (!u || !up || p.sessionId !== id) return;                    // before `up`: an earlier conversation, told again
+    if (turn?.route && /_chunk$|^tool_call/.test(u.sessionUpdate)) { turn.heard = true; listen(turn); }
+    if (u.sessionUpdate === 'config_option_update') return learn(u);
     const child = Boolean(u._meta?.['opencode/child-session']);                         // a helper's words aren't the answer
     if (u.sessionUpdate === 'agent_message_chunk') {
       const t = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''; if (!t || child) return;
@@ -137,10 +169,11 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
     else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       if (u.sessionUpdate === 'tool_call' && !child) lay();
       const call = remember(u);
-      if (/^(completed|failed)$/.test(call.status)) { calls.delete(u.toolCallId); return; }
+      if (/^(completed|failed)$/.test(call.status)) { log1(u.toolCallId, call, ending(call)); calls.delete(u.toolCallId); return; }
+      if (typeof u.toolCallId === 'string') steps.begin(u.toolCallId, call.status !== 'pending');
       // The step changed while its question was on the screen: what the person reads must be what they allow, so it is asked anew.
       const a = asks.find((x) => x.call === u.toolCallId), text = a && question(call, name, cwd), snap = a && snapOf(call);
-      if (a && (text !== a.text || snap !== a.snap)) { const again = { ...a, text, snap, id: `acp-${randomUUID()}` }; const at = asks.indexOf(a); close(a); if (text) { asks.splice(at, 0, again); next(); } else { outcome(a, a.no); next(); } }
+      if (a && (String(text) !== String(a.text) || snap !== a.snap)) { const again = { ...a, text, snap, id: `acp-${randomUUID()}` }; const at = asks.indexOf(a); close(a); if (text) { asks.splice(at, 0, again); next(); } else { outcome(a, a.no); next(); } }
       // Announced, but not yet with what it will do: the next update says that.
       if (call.status === 'pending' && !commandOf(call.rawInput) && !paths(call).length && empty(call.rawInput) && call.title === call.name) return;
       if (turn && !turn.stopping) tell('status', doing(call));
@@ -163,26 +196,70 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   // ---- turns
   function begin(text) {
     settleLoose();
-    const t = turn = { words: null, stopping: false, refused: false, over: false, dropped: 0 };
-    request('session/prompt', { sessionId: id, prompt: [{ type: 'text', text }] }).then((r) => {
+    const t = turn = { words: null, stopping: false, refused: false, over: false, dropped: 0, route: Boolean(route && modelKey && isFree(model)), tried: new Set(), heard: false, acted: false, moving: null };
+    const note = hint; hint = null; t.note = note ? [{ type: 'text', text: note }] : []; t.text = text;
+    if (t.route) void go(t); else prompt(t, [...t.note, { type: 'text', text }]);
+  }
+  function prompt(t, words) {
+    listen(t);
+    request('session/prompt', { sessionId: id, prompt: words }).then((r) => {
+      if (t.over) return; clearTimeout(t.silence);
+      if (t.moving && !t.stopping && !(r.stopReason === 'end_turn' && t.words?.text.trim())) { clearTimeout(t.timer); return void go(t); }
       const last = turn === t && t.words?.text.trim(), and = (note) => (last ? `${last}\n\n(${note})` : note);
       if (t.stopping) { lay(); return finish(t, stopped(t)); }   // after Stop the answer is Stopped, however it ended
+      if (t.route && r.stopReason === 'end_turn') route.worked(model);
       finish(t, { end_turn: last || 'Done.', max_tokens: and('It stopped there: the answer reached its length limit.'), max_turn_requests: and('It stopped there: it reached its limit of steps for one message.'),
         refusal: and(`${name} won't go on with this.`), cancelled: and(t.refused ? 'You said no, so it stopped there.' : 'It was cancelled before it finished.') }[r.stopReason] ?? and("It stopped there and didn't say why."));
-    }, (e) => { if (t.over) return; lay(); finish(t, t.stopping ? stopped(t) : trouble(e)); });
+    }, (e) => {
+      if (t.over) return; clearTimeout(t.silence);
+      if (t.stopping) { lay(); return finish(t, stopped(t)); }
+      const why = t.route && e.code !== AUTH_REQUIRED && (t.moving || reason(e.message));
+      if (why) { clearTimeout(t.timer); t.moving = why; return void go(t); }
+      lay(); finish(t, trouble(e), true);
+    });
+  }
+  // ---- another free model, in the same session, when the one that answers can't (router.mjs says which)
+  async function go(t) {
+    const from = t.moving && model, was = model;
+    if (from) { route.failed(from, t.moving); t.tried.add(from); lay(); cancelAll(); for (const [k, c] of calls) { t.acted = true; log1(k, c, { ok: false, error: 'not finished' }); } calls.clear(); steps.clear(); }
+    for (;;) {
+      const to = route.pick(models, own, t.tried);
+      if (!to) return finish(t, `${from ? `${inWords(from, t.moving)}. ` : ''}${route.none(models, own)}`, true);
+      if (to !== model) try { learn(await request('session/set_config_option', { sessionId: id, configId: modelKey, value: to }, stopMs)); model = to; }
+      catch { if (t.over) return; if (t.stopping) return finish(t, stopped(t)); route.failed(to, 'error'); t.tried.add(to); continue; }
+      if (t.over) return;
+      if (t.stopping) return finish(t, stopped(t));
+      if (from || to !== was) onMessage({ type: 'model', model: to, ...(from ? { from, why: t.moving } : {}) });
+      if (from) tell('progress', `${inWords(from, t.moving)}. Going on with ${to.split('/').pop()}.`);
+      break;
+    }
+    t.moving = null; t.heard = false;
+    // After a step the words alone would start the task again, and could send or buy a second time.
+    prompt(t, [...t.note, ...(!t.acted ? [] : [{ type: 'text', text: '(A note from Orbit: the model before you stopped partway through the request below. Its steps are above and stay done. Look at how things are now, then do only what is left. Never repeat a step that sends, buys, posts or deletes something unless you can see that it did not happen.)' }]), { type: 'text', text: t.text }]);
+  }
+  // Some free models never answer and never say so. Not while a step runs or a question is open: then it isn't the model that is waited for.
+  function listen(t) {
+    clearTimeout(t.silence); if (!t.route || t.over) return;
+    t.silence = setTimeout(() => {
+      if (t.over || t.stopping || t.moving) return;
+      if (calls.size || asks.length) return listen(t);
+      t.moving = 'slow'; write({ method: 'session/cancel', params: { sessionId: id } });
+      t.timer = setTimeout(() => { if (!t.over) end(`${name} didn't answer, so I closed it.`); }, stopMs);
+    }, t.heard ? silentMs : firstMs);
   }
   const stopped = (t) => `Stopped.${t.dropped ? ' What you typed while it was working was not sent.' : ''}`;
   const trouble = (e) => (e.code === AUTH_REQUIRED ? SIGN_IN : `${name} couldn't finish: ${line(e.message, 400)}`);
-  function finish(t, text) {
+  function finish(t, text, failed = false) {
     if (t.over) return;
-    t.over = true; clearTimeout(t.timer); turn = null;
-    cancelAll(); calls.clear(); tell('reply', text);
+    t.over = true; clearTimeout(t.timer); clearTimeout(t.silence); turn = null;
+    cancelAll(); turn = t; for (const [k, c] of calls) log1(k, c, { ok: false, error: 'not finished' }); turn = null;      // what hung is what one wants to know
+    calls.clear(); steps.clear(); decided.clear(); status = null; onMessage({ type: 'reply', text, ...(failed ? { failed } : {}) });
     if (up && later.length) begin(later.shift());
   }
   function stop() {
     const t = turn; if (!t) { if (!asks.length) return false; cancelAll(); write({ method: 'session/cancel', params: { sessionId: id } }); return true; }
     if (t.stopping) return true;
-    t.stopping = true; t.dropped = later.length; later = [];
+    t.stopping = true; clearTimeout(t.timer); clearTimeout(t.silence); t.dropped = later.length; later = [];
     write({ method: 'session/cancel', params: { sessionId: id } }); cancelAll(); tell('status', 'Stopping');
     // Stop has to stop: an agent that doesn't hear it is ended.
     t.timer = setTimeout(() => { if (!t.over) end(`${name} didn't stop when asked, so I closed it.`); }, stopMs);
@@ -215,14 +292,14 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
     if (resume) {
       const method = can.sessionCapabilities?.resume ? 'session/resume' : can.loadSession ? 'session/load' : null;
       if (!method) return end(`${name} can't go back to an earlier session. Start a new one instead.`);
-      try { await request(method, { sessionId: resume, ...session }, startMs); } catch (e) {
+      try { const s = await request(method, { sessionId: resume, ...session }, startMs); learn(s); } catch (e) {
         if (e.code === AUTH_REQUIRED) throw e;
         log(`${agent}: ${method} failed (${e.code})`); return end(e.code === NOT_FOUND ? `${name} doesn't have that earlier session any more. Start a new one instead.` : `${name} couldn't open that earlier session: ${line(e.message, 300)}`);
       }
     } else {
       const s = await request('session/new', session, startMs);
       if (typeof s.sessionId !== 'string' || !s.sessionId) throw new Error('no session id');
-      id = s.sessionId;
+      id = s.sessionId; learn(s);
     }
     if (ended) return;
     calls.clear(); up = true; onChange(true);
@@ -257,6 +334,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   return {
     get up() { return up; },
     get id() { return id; },
+    get model() { return model; },
     say(text) {
       text = String(text ?? ''); if (!up || !text.trim()) return false;
       if (turn) later.push(text); else begin(text);

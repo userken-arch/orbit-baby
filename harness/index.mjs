@@ -5,10 +5,13 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { wrong } from './steps.mjs';
+import { createWatch } from './watch.mjs';
 import { createClaude, findClaude } from './claude.mjs';
 import { createCodex } from './codex.mjs';
 import { summary } from './log.mjs';
 import { AGENTS, createAcp } from './acp.mjs';
+import { MOST_PARTS } from './words.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), WIN = process.platform === 'win32';
 // The whole path, from PATH's absolute entries only: a program named like it in the harness's folder must not be run instead.
@@ -52,13 +55,17 @@ export function choose({ use, folder = '', auto } = {}, { env = process.env, hom
 }
 
 // ------------------------------------------------------------------ Orbit's hands, as an MCP server for the harness
+// One tool of Orbit's own, there when a phone is paired (telegram.mjs): the picture goes to that one chat, and not to the model.
+let toPhone = null;
+export const phoneFor = (send) => { toPhone = send; };
+const SHOT = { name: 'send_screenshot_to_phone', description: "Take a picture of the person's screen and send it to their phone (Telegram). Only when they ask to be sent one. With `app`, only that app's window. It takes the picture itself: call it once, and do not call `screenshot` before or after to check, because each picture can ask the person for another Allow.", inputSchema: { type: 'object', properties: { app: { type: 'string' } } } };
 export function serveHands(line, hands, { allowed }) {
   const calls = new Map(); let buf = '';       // id → Set<AbortController>: ids may repeat, and every one of them is stopped
   const out = (m) => { if (line.writable) line.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'); };
   async function answer({ id, method, params: p = {} }) {
     if (method === 'initialize') { const c = await hands.connect(); return { protocolVersion: p.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fastagent', version: '1' }, instructions: c.instructions }; }
     if (method === 'ping') return {};
-    if (method === 'tools/list') return { tools: (await hands.connect()).tools };
+    if (method === 'tools/list') { const { tools } = await hands.connect(); return { tools: toPhone && tools.some((t) => t.name === 'screenshot') ? [...tools, SHOT] : tools }; }
     if (method !== 'tools/call') throw Object.assign(new Error('Method not found'), { code: -32601 });
     const said = (text, outcome) => ({ content: [{ type: 'text', text }], isError: true, ...(outcome ? { structuredContent: { outcome } } : {}) });
     // Only while a turn of the person's runs: nothing moves on the screen after Stop, or by itself.
@@ -66,6 +73,13 @@ export function serveHands(line, hands, { allowed }) {
     const ctrl = new AbortController(), mine = calls.get(id) || new Set(); mine.add(ctrl); calls.set(id, mine);   // from here on Stop reaches it, also while fastagent is still starting
     try {
       const { tools } = await hands.connect(); if (ctrl.signal.aborted || !allowed()) return said('Stopped.', 'cancelled');
+      if (p.name === SHOT.name && toPhone) {
+        // Once: taking it can ask the person, and a second try would ask them again.
+        const r = await hands.call('screenshot', p.arguments?.app ? { app: String(p.arguments.app) } : {}, { signal: ctrl.signal });
+        if (!r.ok || !r.images.length) return said(r.text || 'No picture could be taken.', r.outcome);
+        if (ctrl.signal.aborted || !allowed()) return said('Stopped.', 'cancelled');
+        await toPhone(r.images[0]); return { content: [{ type: 'text', text: "Sent to the person's phone." }] };
+      }
       if (!tools.some((t) => t.name === p.name)) return said('There is no such tool.');
       const r = await hands.call(p.name, p.arguments || {}, { signal: ctrl.signal });
       return { content: [...(r.text || !r.images.length ? [{ type: 'text', text: r.text || 'Done.' }] : []), ...r.images.map((i) => ({ type: 'image', ...i }))], ...(r.ok ? {} : { isError: true }), ...(r.outcome ? { structuredContent: { outcome: r.outcome } } : {}) };
@@ -89,7 +103,7 @@ export function serveHands(line, hands, { allowed }) {
 // One Turn object owns a turn: its state ('starting' → 'running' → 'stopping' → 'settled'), its
 // questions, its timers and its session. One Session object owns an agent and its door. Anything
 // arriving from a session or a turn that is no longer the live one is refused, never routed on.
-export function createBrain({ hands, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
+export function createBrain({ hands, route = null, watch = {}, god = () => false, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
   let session = null, key = '', active = null, leaving = false;   // session: { agent, key, door, dead, words, ending }
 
   // Each session has a way in of its own, closed with it: what is left of an old one can't use the hands in the next one's turn.
@@ -122,14 +136,14 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
   function show(t) {
     const next = t.questions[0] || null;
     if (next === t.shown) return;
-    t.shown = next;
-    try { t.send({ type: 'question', question: next ? { id: next.id, text: next.text, who: next.who } : null }); } catch {}
+    t.shown = next; t.watch?.question(Boolean(next));
+    try { t.send({ type: 'question', question: next ? { id: next.id, text: next.text, who: next.who, ...(next.part < next.parts?.length - 1 ? { more: true } : {}) } : null }); } catch {}
   }
   function settleQuestion(t, q, allow, { notify = true, emit = true } = {}) {
     if (!q || q.settled) return { settled: false, took: false };
     q.settled = true;
     const at = t.questions.indexOf(q); if (at >= 0) t.questions.splice(at, 1);
-    if (t.handsQ === q) t.handsQ = null;
+    if (t.handsQ === q) { t.handsQ = null; t.handsWait += Date.now() - q.at; }
     let took = true;
     if (notify) { try { took = q.say(allow === true); } catch { took = false; } }
     if (emit) show(t);
@@ -143,15 +157,22 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     if (t.state === 'stopping') { try { hands.answer(q.id, false); } catch {} return; }
     // Replaced: the old waiter gets its no, not silence. The same question told again is answered nothing: a no would answer this one.
     if (t.handsQ) settleQuestion(t, t.handsQ, false, { emit: false, notify: t.handsQ.id !== `hands:${q.id}` });
-    const entry = { id: `hands:${q.id}`, text: q.text, who: undefined, settled: false, say: (allow) => { try { return hands.answer(q.id, allow === true); } catch { return false; } } };
+    const entry = { at: Date.now(), id: `hands:${q.id}`, text: q.text, who: undefined, settled: false, say: (allow) => { try { return hands.answer(q.id, allow === true); } catch { return false; } } };
     t.handsQ = entry; t.questions.push(entry); show(t);
   }
 
+  const about = (t) => ({ agent: nameOf(t.use), mode: t.god ? 'god' : t.auto ? 'auto' : 'ask', turn: t.id, model: t.session?.agent?.model });
+  // The turn itself. "answered" is that it gave an answer, not that what it says is so.
+  function recordTurn(t) {
+    if (!t.said) return;
+    const how = t.failed ? 'failed' : t.result?.text !== undefined ? 'answered' : t.result?.undone === 'Stopped.' ? 'stopped' : 'failed';
+    try { record({ kind: 'turn', ...about(t), what: how, steps: t.done.length, troubles: t.troubles, ...(t.models.size > 1 ? { models: [...t.models].join(', ') } : {}), bad: t.done.filter((e) => e.ok === false).length, ms: Date.now() - t.said, ...(t.failed ? { error: wrong(t.failed) } : {}) }); } catch {}
+  }
   // ---- a turn settling, and Stop
   function settleTurn(t, result) {
     if (t.state === 'settled') return;
     t.state = 'settled'; clearTimeout(t.startTimer); clearTimeout(t.stopTimer); t.startTimer = t.stopTimer = null; t.startSettle = null;
-    t.resolve(result);
+    t.result = result; t.resolve(result);
   }
   function onStop(t) {
     if (t.state === 'settled' || t.state === 'stopping') return;
@@ -177,19 +198,33 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     }
     if (m.type === 'ask') {
       if (t.state === 'stopping') return denyStray((a) => mine.agent.send(a), m.id);
-      t.questions.push({ id: `brain:${m.id}`, text: m.text, who: nameOf(t.use), settled: false,
+      if (t.god) { try { mine.agent.send({ type: 'answer', id: m.id, allow: true }); } catch {} return; }
+      const parts = Array.isArray(m.text) ? m.text : [m.text];
+      if (parts.length > MOST_PARTS) {
+        try { mine.agent.send({ type: 'answer', id: m.id, allow: false, tooLong: true }); } catch {}
+        try { t.send({ type: 'step', label: `${nameOf(t.use)} wanted to change more at once than can be shown, so the answer was no` }); } catch {}
+        return;
+      }
+      t.questions.push({ brain: m.id, id: `brain:${m.id}`, parts, part: 0, text: parts[0], who: nameOf(t.use), settled: false,
         say: (allow) => { if (mine.dead || session !== mine) return false; try { return mine.agent.send({ type: 'answer', id: m.id, allow: allow === true }); } catch { return false; } } });
       show(t);
     }
-    else if (m.type === 'did') { const e = { agent: nameOf(t.use), mode: t.auto ? 'auto' : 'ask', what: m.what, by: m.by }; t.done.push(e); try { record(e); } catch {} }
-    else if (m.type === 'ask_closed') { const q = t.questions.find((x) => x.id === `brain:${m.id}` && !x.settled); if (q) settleQuestion(t, q, false, { notify: false }); }
+    else if (m.type === 'did') { // think: from the end of the step before (or the person's words) to the start of this one. Steps side by side have none.
+      const at = Date.now(), took = (m.ms ?? 0) + (m.waited ?? 0), think = m.ms === undefined ? undefined : Math.max(0, at - took - t.last); t.last = at;
+      const asked = m.ms === undefined ? 0 : Math.min(m.ms, t.handsWait); t.handsWait = 0;       // fastagent's own question was open during it
+      const e = { ...about(t), what: m.what, by: t.god && m.by === 'you' ? 'god' : m.by, step: t.done.length + 1, tool: m.tool, ok: m.ok, error: m.error, ms: m.ms === undefined ? undefined : m.ms - asked, waited: (m.waited ?? 0) + asked || undefined, think }; t.done.push(e); t.watch?.step(e); try { record(e); } catch {} }
+    else if (m.type === 'model') { t.models.add(String(m.model)); if (m.from) { t.models.add(String(m.from)); try { record({ kind: 'switch', ...about(t), model: String(m.model), from: String(m.from), what: String(m.why), step: t.done.length }); } catch {} } }
+    else if (m.type === 'ask_closed') { const q = t.questions.find((x) => x.brain === m.id && !x.settled); if (q) settleQuestion(t, q, false, { notify: false }); }
     else if (m.type === 'reply') {
-      if (t.state === 'running') settleTurn(t, { text: t.auto && t.done.some((e) => e.by === 'auto' || e.by === 'rule') ? `${m.text}\n\n${summary(t.done)}. Type /log to see them.` : m.text });
+      t.failed = m.failed === true ? String(m.text) : '';
+      if (t.state === 'running') settleTurn(t, { text: (t.auto || t.god) && t.done.some((e) => e.by !== 'refused') ? `${m.text}\n\n${summary(t.done)}. Type /log to see them.` : m.text, ...(mine.agent?.model ? { model: mine.agent.model } : {}) });
       else if (t.state === 'stopping') settleTurn(t, { undone: 'Stopped.' });
       // in 'starting' nothing was dispatched yet: a reply now belongs to no turn of ours
     }
-    else if ((m.type === 'status' || m.type === 'progress') && t.state !== 'stopping')
-      try { t.send({ type: 'step', label: `${t.auto ? 'Auto · ' : ''}${String(m.text ?? '').replace(/\s+/g, ' ')}`.slice(0, 200) }); } catch {}
+    else if ((m.type === 'status' || m.type === 'progress') && t.state !== 'stopping') {
+      t.watch?.heard(m.type === 'status' ? m.text : '');
+      try { t.send({ type: 'step', label: `${t.god ? 'GODMODE · ' : t.auto ? 'Auto · ' : ''}${String(m.text ?? '').replace(/\s+/g, ' ')}`.slice(0, 200) }); } catch {}
+    }
   }
   function changed(mine, up) {
     if (mine.dead || session !== mine) return;
@@ -212,10 +247,10 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     let withHands = null;
     try {
       const hc = hands.connect(); hc.catch(() => {});          // a late resolve/reject must not leak or start anything
-      await Promise.race([hc, stopping]);
+      const { tools } = await Promise.race([hc, stopping]) || {};
       if (t.state === 'stopping') throw new Error('Stopped.');
       mine.door = await openDoor(mine);
-      withHands = { command: process.execPath, args: [join(HERE, 'bridge.mjs'), mine.door.path], env: {}, asks: true };
+      withHands = { command: process.execPath, args: [join(HERE, 'bridge.mjs'), mine.door.path], env: {}, asks: true, tools };
     } catch (e) {
       mine.door?.close(); mine.door = null;
       if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; throw new Error('Stopped.'); }
@@ -223,7 +258,7 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
     }
     if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; mine.door?.close(); throw new Error('Stopped.'); }
     try {
-      mine.agent = make(use, { auto, cwd: folder, resume, log, hands: withHands,
+      mine.agent = make(use, { ...(use === 'opencode' && route ? { route } : {}), auto, cwd: folder, resume, log, hands: withHands,
         onMessage: (m) => hear(mine, m), onChange: (up) => changed(mine, up) });
     } catch (e) {                                  // the door was opened for this session only: it goes with the failure
       clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null;
@@ -238,11 +273,13 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
   }
 
   return {
-    // → { text } or { undone }. `send` gets step and question events; aborting `signal` is Stop.
+    // The model that answers now, or did last, where the agent says it.
+    get model() { return session?.agent?.model; },
+    // → { text, model } or { undone }. `send` gets step and question events; aborting `signal` is Stop.
     async turn({ use, folder, auto = false, text, fresh = false, send, signal }) {
       if (active) throw new Error('One thing at a time.');
       let resolve; const over = new Promise((ok) => { resolve = ok; });
-      const t = active = { use, auto, done: [], send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
+      const t = active = { use, auto, god: god() === true, id: randomBytes(4).toString('hex'), said: 0, last: 0, handsWait: 0, troubles: 0, models: new Set(), failed: '', watch: null, result: null, done: [], send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
         startSettle: null, startTimer: null, stopTimer: null, resolve };
       const stop = () => onStop(t);
       hands.listen((q) => fromHands(t, q)); signal?.addEventListener('abort', stop, { once: true });
@@ -261,7 +298,12 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
         if (t.state === 'settled') return await over;
         if (t.state === 'stopping') return { undone: 'Stopped.' };
         t.state = 'running';                        // dispatched from here: its reply is this turn's
-        let said = false;
+        t.said = t.last = Date.now(); let said = false;
+        t.watch = createWatch({ ...watch, onTrouble: ({ what, words }) => {
+          if (t.state !== 'running') return;
+          t.troubles++; try { record({ kind: 'trouble', ...about(t), what, error: words, step: t.done.length }); } catch {}
+          try { t.send({ type: 'step', label: words.slice(0, 200) }); } catch {}
+        } });
         try { said = !!t.session?.agent?.say(text); } catch { said = false; }
         if (!said) return { undone: `${nameOf(use)} couldn't take that just now. Try again.` };
         return await over;
@@ -269,7 +311,7 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
       finally {
         clearTimeout(t.startTimer); clearTimeout(t.stopTimer);
         signal?.removeEventListener('abort', stop);
-        t.state = 'settled';
+        t.state = 'settled'; t.watch?.end(); recordTurn(t);
         denyAll(t, false);
         try { t.session?.door?.stop(); } catch {}
         hands.listen(null);
@@ -283,6 +325,8 @@ export function createBrain({ hands, make = (use, o) => { const found = HARNESSE
       if (!t || (t.state !== 'starting' && t.state !== 'running') || typeof allow !== 'boolean') return false;
       const q = t.questions[0];
       if (!q || q.settled || q.id !== id) return false;
+      // A long change: a yes to one part only brings the next, under an id of its own, so that a second press can't answer what nobody has read.
+      if (allow && q.part < q.parts?.length - 1) { q.part++; q.id = `brain:${q.brain}/${q.part + 1}`; q.text = q.parts[q.part]; t.shown = undefined; show(t); return true; }
       return settleQuestion(t, q, allow).took !== false;
     },
     // Someone else answers from now on: the session ends, after the turn that may still be running.

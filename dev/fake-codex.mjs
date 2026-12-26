@@ -35,6 +35,7 @@ const SCENES = {
   'new kind': () => got(ask('item/brandNew/requestApproval', {})),
   helper: () => got(ask('item/commandExecution/requestApproval', { threadId: 'thread-2', kind: 'command', itemId: 'h', command: 'make', cwd: '/w' })),
   elsewhere: () => { command('slow'); setTimeout(() => { tell('serverRequest/resolved', { requestId: calls - 1 }); say('answered elsewhere'); over(); }, 30); },
+  ran: () => { for (const [id, more] of [['r1', { status: 'completed', exitCode: 0 }], ['r2', { status: 'failed', exitCode: 2, aggregatedOutput: 'a line\nerror: no such file' }]]) { start({ type: 'commandExecution', id, command: 'make', status: 'inProgress' }); tell('item/completed', { item: { type: 'commandExecution', id, command: 'make', ...more } }); } over(); },
   wait: () => start({ type: 'commandExecution', id: `w${++n}`, command: 'sleep 60' }),
   die: () => process.exit(3),
   fail: () => over('failed', { message: 'You are out of messages.', codexErrorInfo: 'usageLimitExceeded' }),

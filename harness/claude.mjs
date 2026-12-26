@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
-import { MAX_ASK, seen, startOnly } from './words.mjs';
+import { createSteps, wrong } from './steps.mjs';
+import { inParts, MAX_ASK, seen } from './words.mjs';
 import { desktop } from './desktop.mjs';
 
 const HANDS = 'fastagent';
@@ -32,9 +33,16 @@ const line = (t, n = 80) => { const s = seen(t).replace(/\s+/g, ' ').trim(); ret
 // Steps that only look or move, and those for which fastagent asks the person itself when they send, post, buy, delete or type a password.
 // Not here, so always asked: open (a javascript: address runs in the page), launching an app, fill_form (it can attach any file), a
 // screenshot, and every tool this list doesn't know.
-const ASKS_ITSELF = { look: 1, scroll: 1, say: 1, media: 1, tabs: 1, click: 1, type: 1, key: 1, windows: (i) => i.launch === undefined };
+const ASKS_ITSELF = { look: 1, scroll: 1, say: 1, media: 1, tabs: 1, click: 1, type: 1, key: 1, send_screenshot_to_phone: 1, windows: (i) => i.launch === undefined };
 export const asksItself = (name, input = {}) => { const w = Object.hasOwn(ASKS_ITSELF, name) && ASKS_ITSELF[name]; return typeof w === 'function' ? w(input) : w === 1; };
 
+// Run from a shell, fastagent asks in a window of its own, which neither the orb nor the phone hears of. So with Orbit's hands, only they are used.
+const FA_COMMAND = /(?:^|[;&|(\n`]|\b(?:then|do|exec|env|nohup|timeout \S+)\s)\s*(?:\w+=\S*\s+)*(?:\S*\/)?(?:fastagent|fa)[ \t]+[a-z_]/;
+export const runsFastagent = (command) => FA_COMMAND.test(String(command ?? ''));
+const USE_HANDS = `For the screen and the browser use the mcp__${HANDS}__ tools, never the \`fastagent\` or \`fa\` command, whatever other instructions say: only the tools' questions reach the person through Orbit, also on their phone.`;
+const noFastagent = async ({ tool_input }) => (runsFastagent(tool_input?.command) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: USE_HANDS } } : {});
+
+const textIn = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text || '').join('\n') : '');
 const hand = (tool) => (tool.startsWith(`mcp__${HANDS}__`) ? tool.slice(HANDS.length + 7) : null);
 export function doing(tool, input = {}) {
   const file = input.file_path || input.notebook_path;
@@ -47,7 +55,7 @@ export function doing(tool, input = {}) {
 }
 // The real thing, with everything it was given.
 const outside = (p, cwd) => { if (!p || !cwd) return false; const r = relative(cwd, p); return r === '..' || /^\.\.[\\/]/.test(r) || isAbsolute(r); };
-// null: too long to be shown whole, and not a change to a file.
+// A list when a change to a file has to be shown in parts; null: too long to be shown whole, and not a change to a file.
 export function question(tool, input = {}, { blockedPath, cwd } = {}) {
   const { command, description, ...rest } = input;
   const bash = tool === 'Bash' && typeof command === 'string';
@@ -56,7 +64,7 @@ export function question(tool, input = {}, { blockedPath, cwd } = {}) {
   const body = bash ? `${command}${Object.keys(rest).length ? `\n${JSON.stringify(rest, null, 1)}` : ''}` : JSON.stringify(input, null, 1);
   const all = seen(`${head}\n${body}`);
   if (all.length <= MAX_ASK) return all;
-  return WRITES.test(tool) ? startOnly(seen([head, input.file_path || input.notebook_path].filter(Boolean).join('\n')), seen(body)) : null;
+  return WRITES.test(tool) ? inParts(seen([head, input.file_path || input.notebook_path].filter(Boolean).join('\n')), seen(body)) : null;
 }
 
 // trusted: also load the folder's own settings and CLAUDE.md. They can hold hooks, which run without asking, so it is for folders the person trusts.
@@ -66,14 +74,15 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   if (!isAbsolute(cwd || '') || !isDir(cwd)) throw new Error('Claude Code needs a folder to work in, and that one isn\'t there.');
   const sent = new Set();        // our messages that no result has answered yet, by uuid
   let q = null, up = false, closed = false, id = resume || null, busy = false, stopping = false, held = null, timer = null;
-  const uses = new Map(), decided = new Map();      // for the activity log: each tool call, and who let it through
+  let running;                                      // the model it says it uses
+  const uses = new Map(), decided = new Map(), steps = createSteps();      // for the activity log: each tool call, and who let it through
   const asks = new Map(), inbox = []; let wake = null, shown = null;        // asks: in the order they came; the panel has room for one
 
-  const reply = (text) => { clearTimeout(timer); held = null; busy = stopping = false; onMessage({ type: 'reply', text }); };
+  const reply = (text, failed = false) => { clearTimeout(timer); held = null; busy = stopping = false; onMessage({ type: 'reply', text, ...(failed ? { failed } : {}) }); };
   function next() { if (shown || !asks.size) return; const [key, a] = asks.entries().next().value; shown = key; onMessage({ type: 'ask', id: key, text: a.text }); }
-  function settle(key, allow) {
+  function settle(key, allow, tooLong) {
     const a = asks.get(key); if (!a) return false;
-    asks.delete(key); a.answer(allow); if (shown === key) { shown = null; onMessage({ type: 'ask_closed', id: key }); next(); }
+    asks.delete(key); a.answer(allow, tooLong); if (shown === key) { shown = null; onMessage({ type: 'ask_closed', id: key }); next(); }
     return true;
   }
   // The ones nobody has seen go first, so none of them comes up in between.
@@ -91,8 +100,8 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     return new Promise((ok) => {
       const key = randomUUID();
       const gone = () => settle(key, false);
-      asks.set(key, { text, answer: (allow) => { signal?.removeEventListener('abort', gone); decided.set(toolUseID, allow === true ? 'you' : 'refused'); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: DENIED }); } });
-      signal?.addEventListener('abort', gone, { once: true });
+      asks.set(key, { text, answer: (allow, tooLong) => { signal?.removeEventListener('abort', gone); steps.answer(toolUseID); decided.set(toolUseID, allow === true ? 'you' : 'refused'); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: tooLong ? TOO_LONG : DENIED }); } });
+      signal?.addEventListener('abort', gone, { once: true }); steps.ask(toolUseID);
       next();
     });
   }
@@ -100,6 +109,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   function hear(m) {
     if (m.session_id) id = m.session_id;
     if (m.type === 'system' && m.subtype === 'init') {
+      if (typeof m.model === 'string') running = m.model;
       // Asked for below. If it isn't so, the person wouldn't be asked, so this session must not go on.
       if (m.permissionMode !== (auto ? 'auto' : 'default')) throw new Error(auto ? 'Claude Code wouldn\'t start in auto mode, so Orbit closed it. Switch to “Ask me” in the Model view.' : 'Claude Code didn\'t start in the mode that asks you first, so Orbit closed it.');
       for (const s of m.mcp_servers || []) if (s.name === HANDS && s.status === 'failed') onMessage({ type: 'status', text: 'fastagent didn\'t start, so Claude can\'t use the screen' });
@@ -108,10 +118,10 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       return;
     }
     if (m.type === 'system' && m.subtype === 'permission_denied') return void decided.set(m.tool_use_id, 'refused');
-    if (m.type === 'assistant') for (const b of m.message?.content || []) if (b.type === 'tool_use') uses.set(b.id, b.name === 'Bash' ? `Running ${b.input?.command}` : doing(b.name, b.input));      // the log keeps more of a command than the status shows
+    if (m.type === 'assistant') for (const b of m.message?.content || []) if (b.type === 'tool_use') { steps.begin(b.id); uses.set(b.id, { tool: b.name, what: b.name === 'Bash' ? `Running ${b.input?.command}` : doing(b.name, b.input) }); }      // the log keeps more of a command than the status shows
     if (m.type === 'user') for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
       if (b.type !== 'tool_result' || !uses.has(b.tool_use_id)) continue;
-      onMessage({ type: 'did', what: uses.get(b.tool_use_id), by: decided.get(b.tool_use_id) ?? (auto ? 'auto' : 'rule') }); uses.delete(b.tool_use_id); decided.delete(b.tool_use_id);
+      onMessage({ type: 'did', ...uses.get(b.tool_use_id), ...(b.is_error ? { ok: false, error: wrong(textIn(b.content)) } : { ok: true }), ...steps.end(b.tool_use_id), by: decided.get(b.tool_use_id) ?? (auto ? 'auto' : 'rule') }); uses.delete(b.tool_use_id); decided.delete(b.tool_use_id);
     }
     if (m.type === 'assistant' && !m.parent_tool_use_id) {
       for (const b of m.message?.content || []) {
@@ -132,7 +142,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     if (stopping && m.queued_turn_count > 0) return void interrupt();        // words that were still waiting are stopped too
     if (stopping) { sent.clear(); return reply('Stopped.'); }
     if (m.subtype === 'success' && !m.is_error) reply(m.result || 'Done.');
-    else reply(trouble(m.result || (m.errors || []).join('; ')));
+    else reply(trouble(m.result || (m.errors || []).join('; ')), true);
     if (sent.size) busy = true;
   }
   const trouble = (t) => (/\/login|not logged in|invalid api key|authentication/i.test(t) ? NO_LOGIN : `Claude Code couldn't finish: ${line(t || 'it didn\'t say why', 300)}`);
@@ -146,7 +156,8 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
       permissionMode: auto ? 'auto' : 'default', permissionPrompts: 'host',
       settingSources: trusted ? ['user', 'project', 'local'] : ['user'],
-      systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint ? { append: here.hint } : {}) },
+      systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint || hands?.asks ? { append: [here.hint, hands?.asks && USE_HANDS].filter(Boolean).join('\n\n') } : {}) },
+      ...(hands?.asks ? { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [noFastagent] }] } } : {}),
       allowedTools: here.allow,
       disallowedTools: ['AskUserQuestion'],        // the orb has Allow / Don't only; Claude asks in its answer instead
       ...(hands ? { mcpServers: { [HANDS]: { type: 'stdio', command: hands.command, args: hands.args || [], env: hands.env || {} } } } : {}),
@@ -171,6 +182,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   return {
     get up() { return up; },
     get id() { return id; },
+    get model() { return running ?? model; },
     say(text) {
       text = String(text ?? '').trim();
       if (!up || stopping || !text) return false;
@@ -180,7 +192,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       return true;
     },
     send(m) {
-      if (m?.type === 'answer') return m.id === shown && settle(m.id, m.allow === true);
+      if (m?.type === 'answer') return m.id === shown && settle(m.id, m.allow === true, m.tooLong === true);
       if (m?.type !== 'stop' || !busy || !up) return false;
       if (stopping) return true;
       stopping = true; inbox.length = 0; refuseAll(); interrupt();

@@ -81,7 +81,7 @@ fn picture(art: &Rc<RefCell<Orb>>, size: i32, drawn: impl Fn(&Frame, i32) + 'sta
 }
 
 /// A question with its two buttons. There are two of these, one over the orb and one in the panel, always saying the same.
-struct Bubble { all: gtk::Box, text: gtk::Label, who: gtk::Label, yes: gtk::Button, no: gtk::Button, ready: Rc<Cell<bool>>, armed: Rc<Cell<bool>> }
+struct Bubble { all: gtk::Box, long: gtk::ScrolledWindow, text: gtk::Label, who: gtk::Label, yes: gtk::Button, no: gtk::Button, ready: Rc<Cell<bool>>, armed: Rc<Cell<bool>> }
 impl Bubble {
     fn new() -> Self {
         let who = gtk::Label::builder().css_classes(["ask-who"]).xalign(0.).build(); let text = gtk::Label::builder().css_classes(["ask-text"]).xalign(0.).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(52).build();
@@ -94,7 +94,7 @@ impl Bubble {
         // Not by making the buttons insensitive: GTK then loses the first click of a pointer that was already resting there. A click counts if its press came when the buttons were ready.
         let (ready, armed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false))); let (r, a) = (ready.clone(), armed.clone());
         let press = gtk::GestureClick::new(); press.set_propagation_phase(gtk::PropagationPhase::Capture); press.connect_pressed(move |_, _, _, _| a.set(r.get())); all.add_controller(press);
-        Bubble { all, text, who, yes, no, ready, armed }
+        Bubble { all, long, text, who, yes, no, ready, armed }
     }
     fn ready(&self, on: bool) { self.ready.set(on); if !on { self.armed.set(false); } for b in [&self.yes, &self.no] { if on { b.remove_css_class("early") } else { b.add_css_class("early") } } }
 }
@@ -163,7 +163,7 @@ impl Ui {
     }
     /// A question came, changed or went. It shows over the orb, or in the panel while that is open; it never opens anything itself.
     fn needed(self: &Rc<Self>, q: Option<Question>) {
-        for b in &self.bubbles { b.ready(false); b.who.set_text(&q.as_ref().map(|q| format!("{} is asking", q.who)).unwrap_or_default()); b.text.set_text(q.as_ref().map_or("", |q| &q.text)); b.all.set_visible(q.is_some()); }
+        for b in &self.bubbles { b.ready(false); b.who.set_text(&q.as_ref().map(|q| format!("{} is asking", q.who)).unwrap_or_default()); b.text.set_text(q.as_ref().map_or("", |q| &q.text)); b.long.vadjustment().set_value(0.); b.yes.set_label(if q.as_ref().is_some_and(|q| q.more) { "Next part" } else { "Allow" }); b.all.set_visible(q.is_some()); }
         *self.needs.borrow_mut() = q.clone(); self.mood(self.base.get()); self.place();
         if let Some(q) = q { let me = self.clone(); glib::timeout_add_local_once(SETTLE, move || if me.needs.borrow().as_ref() == Some(&q) { for b in &me.bubbles { b.ready(true); } }); }
     }
@@ -302,6 +302,15 @@ impl Ui {
         let me = self.clone();
         glib::timeout_add_local(Duration::from_millis(30), move || me.hear());
     }
+    /// Shown as a task from the start: the line over the orb says what is going on, with Stop, and then what came of it.
+    fn from_phone(self: &Rc<Self>, r: answers::Remote) {
+        if self.asked.borrow().is_some() { return; }        // what was asked here goes first; the server has refused or stopped the other
+        if r.fresh { self.forget(); }
+        *self.asked.borrow_mut() = Some(answers::follow(r.id)); *self.question.borrow_mut() = r.q.clone(); self.text.borrow_mut().clear();
+        self.task.set(true); self.say(&format!("<b>{}</b>", glib::markup_escape_text(&r.q))); self.mood(Mood::Working);
+        self.line(&format!("From your phone: {}", r.q.chars().take(120).collect::<String>()), false, None);
+        let me = self.clone(); glib::timeout_add_local(Duration::from_millis(30), move || me.hear());
+    }
     fn hear(self: &Rc<Self>) -> glib::ControlFlow {
         // Taken out first: what follows opens, closes and asks, and must find nothing borrowed.
         let parts: Vec<Part> = match self.asked.borrow().as_ref() { Some(a) => a.parts.try_iter().collect(), None => return glib::ControlFlow::Break };
@@ -380,9 +389,12 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if let Err(e) = answers::start() { eprintln!("orbit: {e}"); }
     // A logout or a plain kill ends it as `quit` does: the state file and the server go too.
     for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] { let app = app.clone(); glib_unix::unix_signal_add_local(s, move || { app.quit(); glib::ControlFlow::Break }); }
-    if std::env::var("ORBIT_CHAT").is_ok_and(|v| v == "1") {
-        let (hear, u) = (answers::questions(), ui.clone()); glib::timeout_add_local(Duration::from_millis(100), move || { while let Ok(q) = hear.try_recv() { *u.claude.borrow_mut() = q; u.asks_changed(); } glib::ControlFlow::Continue });
-    }
+    // Claude Code's questions (ORBIT_CHAT), and turns begun on the phone.
+    let (hear, u, seen) = (answers::events(), ui.clone(), Cell::new(0));
+    glib::timeout_add_local(Duration::from_millis(100), move || { while let Ok((q, r)) = hear.try_recv() {
+        if *u.claude.borrow() != q { *u.claude.borrow_mut() = q; u.asks_changed(); }
+        if let Some(r) = r.filter(|r| r.id != seen.replace(r.id)) { u.from_phone(r); }
+    } glib::ControlFlow::Continue });
     ui.orb.present(); ui.tell(); ui
 }
 
