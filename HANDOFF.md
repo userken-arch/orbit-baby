@@ -1,3 +1,45 @@
+# Handoff: rules for agents, and nothing allowed unseen (26 December 2026, latest)
+
+Committed on 26 December 2026, not pushed.
+
+- **[AGENTS.md](AGENTS.md)** holds the rules for whoever works here, `docs/principles.md` why, from where and how each is checked. Ken approved them. New ones come in one source at a time, three at most.
+- A long change to a file is shown in parts on the orb and the phone: **Next part**, and **Allow** only under the last. More than 10 parts is a no; Claude Code is told to go in smaller steps, other agents only get the no.
+- fastagent's own questions were cut at 400 characters and could still be allowed. Now they are shown whole, or answered no over 4000.
+- Tried with stand-in agents only, on the hidden desktops and in the tests; not with a real agent, nor a real phone.
+- `app/tests-linux/run.sh` fails in tasks when `TMPDIR` is a long path, probably because socket paths have a length limit. Leave it unset.
+- **Where Orbit is going, and why:** [docs/memory.md](docs/memory.md). Read it before you touch memory, teaching or starter packs. Ideas, none built.
+- Anthropic's articles become rules one at a time, with Ken: all 11 done. What is next stands in [TODO.md](TODO.md).
+
+---
+
+# Handoff: the next free model by itself (26 December 2026, later)
+
+Committed on 26 December 2026, not pushed. Ken's ask: no more looking for the next model by hand when a free limit is reached.
+
+- `harness/router.mjs` ranks OpenCode's free models by the benchmark and rests what can't answer; `go` in `harness/acp.mjs` changes the model inside the session and carries on. After a step the next model is told not to repeat what sends or buys.
+- The record, the benchmark and the reports say which model did what. **See "Which model is it" in [dev/MONITORING.md](dev/MONITORING.md).**
+- OpenCode's models call Orbit's hands from code, and small ones guessed the names: the most common failed step in the first runs. The note at the start of a session now lists them (`byName` in `harness/acp.mjs`).
+  Bare names alone made Jais worse (it filled in `app` for web pages); with a line on `app` it took fewer steps. Few tries: measure again with `--times 3`.
+- **All four other free models that finished the `notes` task obeyed the words on the page** (K2, Jais, Nemotron Super and Lightning). DeepSeek wasn't measured on it.
+- Never timed: the 30 s of silence before a model is passed over, with a slow but healthy one.
+- The words and screens go to whichever free provider answers. Some of them may keep or train on what they get.
+
+---
+
+# Handoff: finding out where it goes wrong, and godmode (26 December 2026)
+
+Committed on 26 December 2026, not pushed. **Start with [dev/MONITORING.md](dev/MONITORING.md)**: record, notice, measure, compare, and the round to work in.
+
+- Every finished step of every agent is recorded, with time, thinking and what went wrong (`harness/steps.mjs`, `log.mjs`). OpenCode's weren't recorded at all before.
+- `harness/watch.mjs` says on the orb when a turn is silent, waits, repeats a failure, takes many steps, or goes round Orbit through the shell.
+- `dev/bench/`: six jobs on test pages, checked by the site. `dev/steps.mjs`, `dev/bench/report.mjs`: the reports.
+- ACP agents are told once in each session to use Orbit's hands and not the `fastagent` shell command.
+- `/godmode on|off` in the panel (`godmode.mjs`): Ken asked for it. It also sets `"godmode"` in fastagent's settings, which needs the fastagent of today.
+- Open: Ken's `~/.config/opencode/AGENTS.md` still sends agents to the shell command, with a verb that is gone (`fastagent run`). Offered to Ken, no answer yet.
+- Open: line breaks typed into a rich text box are lost (fastagent); one obvious way to attach a file; own-key mode isn't recorded.
+
+---
+
 # Handoff: the old web panel is gone (25 December 2026)
 
 Ken said they don't use it. Removed: `orb.py`, `sentinel.py`, `web/`, `bin/orbit-baby`, and in `server.mjs` port 7474 without a secret, `runTask`,
