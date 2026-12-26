@@ -6,8 +6,8 @@ import { join } from 'node:path';
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 
-export async function browser(dir, { show = false, ends }) {
-  const port = await freePort(), p = spawn(process.env.CHROMIUM || 'chromium', [...(show ? [] : ['--headless=new', '--ozone-platform=headless', '--disable-dev-shm-usage']), `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
+export async function browser(dir, { show = false, ends, env = process.env }) {
+  const port = await freePort(), p = spawn(process.env.CHROMIUM || 'chromium', [...(show ? [] : ['--headless=new', '--ozone-platform=headless', '--disable-dev-shm-usage']), `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore', env });
   ends.push(() => p.kill()); const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${base}/json/version`)).ok) return base; } catch {} await nap(250); }
   throw new Error('The test browser did not start. Set CHROMIUM to its program.');

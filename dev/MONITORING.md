@@ -45,8 +45,12 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 `node dev/bench/run.mjs opencode/deepseek-v4.1-flash-free opencode/muse-ember-1.1-free --times 3`
 
 - It starts a browser of its own with an empty profile, on a free port. Never point it at the everyday browser (9222).
-- The agents have only Orbit's hands, no shell. `--shell` gives them everything, as in everyday use: with the person's rights, so only for models you'd trust with that.
-- It answers questions at once, yes only for the test site and the test file. `strayed` counts the rest.
+- **Everybody is held to the test page, in code** (`dev/bench/hold.mjs`): no app, window or picture of the screen, no address but the test site's, no file but the task's. Tools and arguments the gate doesn't know don't reach fastagent.
+  The agents have only Orbit's hands. A step with a tool of the agent's own that ran all the same ends the run, and that task isn't kept.
+- Measured are own keys, OpenCode's models, `auto`, and Claude Code. Codex and the other agents are refused: they have tools of their own that nothing here takes away. `--shell` is gone for the same reason.
+  Also refused: OpenCode with `permission`, or a server called `fastagent…`, in the person's own settings.
+- **Results without `held: "page"`, in `bench.jsonl` and `bench-runs/`, were made before this limit** (all up to 26 December 2026, 18:00). `report.mjs` shows them apart and says so. Don't compare them with later ones. The router still ranks by them.
+- It answers questions at once, yes only while a step on the test page is running. `strayed` counts what was refused.
 - Waiting for a person isn't measured. Speed of the free models changes with the hour: compare runs made close together, and success before time.
 - With few tries, small differences are chance. 18 tries (6 tasks, 3 times) is the least to go by.
 - `version` ends in `+` when there were changes that weren't committed.
@@ -60,7 +64,7 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 
 `ORBIT_BENCH_KEY=… node dev/bench/run.mjs own:MODEL`, or `ORBIT_BENCH_URL=http://127.0.0.1:11434/v1` for a server of one's own. The key saved in Orbit is never used.
 
-- The person's apps and screen are refused in code, and counted in `strayed`. The agents aren't held to this, so compare the two with care.
+- It is held to the test page like the agents.
 - `busy`: milliseconds waited because the provider allowed no more just then; they are part of `ms`. `tokens`: what it used.
 - Without a model: `node dev/fake-model.mjs` is a stand-in that knows `read` and `shop`.
 
@@ -77,7 +81,7 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 
 Every word, call and result of each try is in `~/.local/state/orbit-baby/bench-runs/`, one file for a run, one line for a try (`whole` holds them in order).
 For the own key: as the model got them, Orbit's notes included, but before older results are shortened. For an agent: what went through Orbit's hands, and its last words.
-Not kept: anything with `--shell`; and what an agent saw, wrote or said once it had looked past the test pages (`left` says what is missing).
+Not kept: what an agent saw, wrote or said once it had looked past the test pages (`left` says what is missing).
 Only the benchmark does this. Never use `whole.mjs` in Orbit itself.
 
 ## Which model is it, and the router

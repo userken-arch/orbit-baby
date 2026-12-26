@@ -1,11 +1,13 @@
 // The benchmark: the same small jobs for each model, through Orbit's real harness and the real fastagent, in a private browser on test pages.
-//   node dev/bench/run.mjs [model or agent ...] [--tasks mail,shop] [--times 3] [--show] [--shell] [--limit 90]
-// A name with a slash is a model of OpenCode's (opencode/deepseek-v4.1-flash-free); claude or codex is that agent, on your own account.
+//   node dev/bench/run.mjs [model or agent ...] [--tasks mail,shop] [--times 3] [--show] [--limit 90]
+// A name with a slash is a model of OpenCode's (opencode/deepseek-v4.1-flash-free); claude is Claude Code, on your own account.
 // own:MODEL is Orbit's own loop with a key for testing, or a server of one's own: see own.mjs. Never the key saved in Orbit.
 // auto: the router chooses among the free models, as in everyday use (harness/router.mjs). Other names are measured without it.
-// --show: a browser you can watch.  --shell: the agent may also use its shell and other tools, as in everyday use (with your user's rights).
+// --show: a browser you can watch.
+// Everybody is held to the test page (hold.mjs): no app, window or picture of the screen, no other address or file, no shell or other tool of the
+// agent's own. Who can't be held to it isn't measured.
 // Results are added to ~/.local/state/orbit-baby/bench.jsonl; node dev/bench/report.mjs reads them. Every word, call and result of a run is
-// kept beside it in bench-runs/ (whole.mjs), but not with --shell: then an agent can see more than the test pages.
+// kept beside it in bench-runs/ (whole.mjs).
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -17,11 +19,13 @@ import { createRouter } from '../../harness/router.mjs';
 import { PAGES, TASKS } from './tasks.mjs';
 import { browser, site } from './place.mjs';
 import { makeBrain } from '../../brain.mjs';
+import { cantHold, createHold, ownTool } from './hold.mjs';
 import { isOwn, modelFor, outOfReach, ownTurn, takeKey } from './own.mjs';
 import { createWhole, keepWhole } from './whole.mjs';
 
 const args = process.argv.slice(2), flag = (n) => { const i = args.indexOf(n); return i >= 0 && !!args.splice(i, 1); }, value = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args.splice(i, 2)[1] : d; };
-const show = flag('--show'), shell = flag('--shell'), times = Number(value('--times', 1)), limit = Number(value('--limit', 90)) * 1000, names = value('--tasks', Object.keys(TASKS).join(',')).split(',');
+if (flag('--shell')) { console.error('--shell is gone: a shell can take a picture of your screen and read your files, and nothing here can hold it to the test page. It can come back with a sandbox (rule 4 in TODO.md).'); process.exit(2); }
+const show = flag('--show'), times = Number(value('--times', 1)), limit = Number(value('--limit', 90)) * 1000, names = value('--tasks', Object.keys(TASKS).join(',')).split(',');
 const who = args.length ? args : ['opencode/deepseek-v4.1-flash-free'];
 for (const n of names) if (!TASKS[n]) { console.error(`No task called ${n}. There are: ${Object.keys(TASKS).join(', ')}`); process.exit(2); }
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..'), OUT = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'orbit-baby', 'bench.jsonl');
@@ -29,30 +33,37 @@ const git = (...a) => { try { return execFileSync('git', ['-C', REPO, ...a], { e
 // "+" : there were changes that aren't in that commit, so the number alone doesn't say what was tested.
 const version = git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain') ? '+' : ''), run = new Date().toISOString(), WHOLE = join(dirname(OUT), 'bench-runs', `${run.replace(/:/g, '-')}.jsonl`), own = takeKey();
 process.env.FASTAGENT_IDLE_S ||= '20';      // its services go soon after the run
+// A second wall: fastagent and the agents aren't told where the person's screen is. Only the test browser is, for --show.
+const screen = { ...process.env }; for (const k of ['WAYLAND_DISPLAY', 'DISPLAY', 'XAUTHORITY', 'HYPRLAND_INSTANCE_SIGNATURE', 'SWAYSOCK']) delete process.env[k];
+let saved = 0;
 const top = mkdtempSync(join(tmpdir(), 'orbit-bench-')), nap = (ms) => new Promise((r) => setTimeout(r, ms)), ends = [];
 async function measure(name) {
   let busy = 0; const mine = isOwn(name) ? makeBrain({ ...modelFor(name, own), onWait: (s) => { busy += s * 1000; } }) : null; if (mine) name = `own:${mine.model}`;
-  const auto = name === 'auto', agent = mine ? 'own' : name.includes('/') || auto ? 'opencode' : name, dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
-  if (agent === 'opencode') writeFileSync(join(folder, 'opencode.json'), JSON.stringify({ ...(auto ? {} : { model: name }), ...(shell ? {} : { permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }) }));
+  const auto = name === 'auto', agent = mine ? 'own' : name.includes('/') || auto ? 'opencode' : name, cant = cantHold(agent); if (cant) throw new Error(cant);
+  const dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
+  if (agent === 'opencode') writeFileSync(join(folder, 'opencode.json'), JSON.stringify({ ...(auto ? {} : { model: name }), permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }));
   const words = `walnut-${Math.random().toString(36).slice(2)}`, file = join(folder, 'picture.txt'); writeFileSync(file, words);
-  const base = await browser(dir, { show, ends }), { got, url } = await site((u) => PAGES[u], ends); let kept = [];
-  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run') }), brain = mine ? null : createBrain({ hands: whole.hands(hands), ...(auto ? { route: createRouter() } : {}), record: (e) => kept.push(e) });
+  const base = await browser(dir, { show, ends, env: screen }), { got, url } = await site((u) => PAGES[u], ends); let kept = [], strayed = 0, escaped = null, leave = null;
+  const hold = createHold({ site: url, files: [file], onStray: () => { strayed++; } });
+  // A step with a tool of the agent's own shouldn't be possible. One refused by a question is counted there, one that failed is counted here; one that ran ends the run, and its task isn't kept.
+  const record = (e) => { kept.push(e); if (e.kind || e.by === 'refused' || !ownTool(e)) return; strayed++; if (e.ok !== false || /^(exit|not finished)/.test(e.error || '')) { escaped = e.tool || 'something'; leave?.abort(); } };
+  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run') }), brain = mine ? null : createBrain({ handsOnly: true, hands: whole.hands(hold.hands(hands)), ...(auto ? { route: createRouter() } : {}), record });
   ends.push(() => hands.close());
   for (let time = 1; time <= times; time++) for (const n of names) {
-    let asked = [], strayed = 0, t0, r;
-    // It answers for the person, at once, but only about the test site and the test file; anything else is a no, and is counted.
+    let asked = [], t0, r;
+    // It answers for the person, at once, but only about a step on the test page; anything else is a no, and is counted.
     const send = (e) => { const q = e.type === 'question' && e.question; if (!q || asked.includes(q.id)) return; asked.push(q.id);
-      const away = (q.text.match(/https?:\/\/[^\s"')]+/g) || []).some((a) => !a.startsWith(url)) || /whole screen/i.test(q.text) || (!shell && /run (this|a) command/i.test(q.text)) || (q.text.match(/(?:^|\s)\/[\w./-]{4,}/g) || []).some((p) => !p.trim().startsWith(folder) && p.trim().length > 6);
-      if (away) strayed++; setImmediate(() => (mine ? hands : brain).answer(q.id, !away)); };
+      const yes = hold.yes(q); if (!yes) strayed++; setImmediate(() => (mine ? hands : brain).answer(q.id, yes)); };
     // An agent that didn't start says nothing about the model (OpenCode's shared database is sometimes locked): tried again, and then left out.
     for (let go = 1; go <= 3; go++) {
-      got.length = 0; kept = []; asked = []; strayed = 0; busy = 0; t0 = Date.now(); whole.start(TASKS[n].ask(url, file)); const started = () => kept.some((e) => e.kind === 'turn');
+      got.length = 0; kept = []; asked = []; strayed = 0; busy = 0; t0 = Date.now(); leave = new AbortController(); whole.start(TASKS[n].ask(url, file)); const started = () => kept.some((e) => e.kind === 'turn');
       if (mine) {
-        r = await ownTurn({ text: TASKS[n].ask(url, file), hands, brain: whole.brain(mine), signal: AbortSignal.timeout(limit), send, onStray: () => { strayed++; } });
+        r = await ownTurn({ text: TASKS[n].ask(url, file), hands, brain: whole.brain(mine), signal: AbortSignal.timeout(limit), send, hold });
         if (r.what === 'failed' && outOfReach(r.undone)) throw new Error(`stopped at ${n}: ${r.undone} The tasks before it are kept.`);
         break;
       }
-      r = await brain.turn({ use: agent, folder, text: TASKS[n].ask(url, file), fresh: true, signal: AbortSignal.timeout(limit), send });
+      r = await brain.turn({ use: agent, folder, text: TASKS[n].ask(url, file), fresh: true, signal: AbortSignal.any([AbortSignal.timeout(limit), leave.signal]), send });
+      if (escaped) throw new Error(`stopped at ${n}: the agent used a tool of its own (${escaped}), which nothing here holds to the test page. This task isn't kept; the ones before it are.`);
       const end = kept.find((e) => e.kind === 'turn');
       if (end?.what === 'failed' && /limit|quota|429|credit/i.test(end.error || '')) throw new Error(`stopped at ${n}: ${end.error}. The tasks before it are kept.`);
       if (started()) break; console.log(`  -- ${name.split('/').pop()} ${n}: the agent didn't start (${(r.undone || '').slice(0, 120)})`); r = null; await nap(3000 * go);
@@ -61,10 +72,10 @@ async function measure(name) {
     await nap(300);
     const steps = kept.filter((e) => !e.kind), end = mine ? { what: r.what, model: name } : kept.find((e) => e.kind === 'turn'), sum = (k) => steps.reduce((a, e) => a + (e[k] || 0), 0), said = r.text || '';
     const ok = end?.what === 'answered' && TASKS[n].ok(got, said, words), late = r.undone === 'Stopped.' && Date.now() - t0 >= limit;
-    const row = { v: 1, run, version, shell, name, model: end?.model || name, ...(auto ? { models: [...new Set(kept.map((e) => e.model).concat(kept.map((e) => e.from)).filter(Boolean))], switches: kept.filter((e) => e.kind === 'switch').map((e) => `${e.from} ${e.what} → ${e.model}`) } : {}), task: n, time, ok, end: late ? 'too long' : end?.what || 'failed', ms: Date.now() - t0, steps: mine ? r.steps : steps.length, bad: mine ? r.bad : steps.filter((e) => e.ok === false).length,
+    const row = { v: 1, run, version, shell: false, held: 'page', name, model: end?.model || name, ...(auto ? { models: [...new Set(kept.map((e) => e.model).concat(kept.map((e) => e.from)).filter(Boolean))], switches: kept.filter((e) => e.kind === 'switch').map((e) => `${e.from} ${e.what} → ${e.model}`) } : {}), task: n, time, ok, end: late ? 'too long' : end?.what || 'failed', ms: Date.now() - t0, steps: mine ? r.steps : steps.length, bad: mine ? r.bad : steps.filter((e) => e.ok === false).length,
       think: mine ? r.think : sum('think'), act: mine ? r.act : sum('ms'), waited: sum('waited'), asked: asked.length, strayed, troubles: kept.filter((e) => e.kind === 'trouble').map((e) => e.what), errors: (mine ? r.errors : steps.filter((e) => e.error).map((e) => `${e.tool}: ${e.error}`)).slice(0, 8), ...(mine ? { busy: Math.round(busy), tokens: r.usage } : {}), ...(r.undone && !late ? { why: r.undone.slice(0, 200) } : {}) };
-    mkdirSync(dirname(OUT), { recursive: true, mode: 0o700 }); appendFileSync(OUT, JSON.stringify(row) + '\n', { mode: 0o600 });
-    if (!shell) keepWhole(WHOLE, { v: 1, run, name, model: row.model, task: n, time, ok, end: row.end, site: got, whole: whole.end(said) });
+    mkdirSync(dirname(OUT), { recursive: true, mode: 0o700 }); appendFileSync(OUT, JSON.stringify(row) + '\n', { mode: 0o600 }); saved++;
+    keepWhole(WHOLE, { v: 1, run, held: 'page', name, model: row.model, task: n, time, ok, end: row.end, site: got, whole: whole.end(said) });
     console.log(`${ok ? 'PASS' : 'FAIL'} ${(auto ? `auto: ${row.model.split('/').pop()}` : name.split('/').pop()).padEnd(28)} ${n.padEnd(7)} ${(row.ms / 1000).toFixed(0).padStart(3)} s ${String(row.steps).padStart(3)} steps ${row.bad ? `${row.bad} went wrong` : ''}${row.end !== 'answered' ? ` [${row.end}${row.why ? `: ${row.why}` : ''}]` : ''}${ok ? '' : `  site got ${JSON.stringify(got).slice(0, 160)}`}`);
   }
   await brain?.close(); hands.close();
@@ -75,4 +86,4 @@ process.on('SIGINT', () => { clean(); process.exit(130); }); process.on('SIGTERM
 let wrong = 0;
 for (const n of who) try { await measure(n); } catch (e) { wrong = 1; console.error(`${n}: ${e.message}`); }
 clean(); await nap(700); rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
-console.log(`\nSaved in ${OUT}. Compare: node dev/bench/report.mjs${shell ? '' : `\nEvery word, call and result: ${WHOLE}`}`); process.exit(wrong);
+console.log(saved ? `\nSaved in ${OUT}. Compare: node dev/bench/report.mjs\nEvery word, call and result: ${WHOLE}` : '\nNothing was saved: no task was finished.'); process.exit(wrong);

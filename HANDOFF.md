@@ -1,3 +1,17 @@
+# Handoff: the benchmark is held to the test page (26 December 2026, last)
+
+Committed on 26 December 2026, not pushed. Stand-ins only; no real model or agent was run.
+
+- `dev/bench/hold.mjs` stands in front of fastagent for everybody who is measured. Refused: `app`, windows, pictures of the screen, tools and arguments it doesn't know, other addresses, files other than the task's. fastagent and the agents aren't told where the screen is either.
+- **Other ways that were open, now closed:** other pages, also on this computer (such as the everyday browser's port); an address that only began like the test site's; Claude Code's `hyprctl` commands, which list windows without a question; a yes to any question that named no address.
+- **Refused altogether:** Codex and the other ACP agents, and `--shell`. Nothing here can take their own tools away.
+- Old results are shown apart by `report.mjs`; none was changed or deleted.
+- `run.mjs` names files only when something was saved.
+- **Before the next real run, read "Held to the test page" in [TODO.md](TODO.md):** what OpenCode's `execute` can reach by itself isn't known.
+- Checked: the gate with the real fastagent in a private browser (a mail sent, the file attached, the rest refused); `run.mjs` and `again.mjs` with the stand-in model. Not tried: `--show`, Claude Code itself, OpenCode itself.
+
+---
+
 # Handoff: why `late` fails, and pictures of the screen (26 December 2026, late)
 
 One real run of Jais (36B) on `notes` and `late`, read step by step, then the same steps without a model.

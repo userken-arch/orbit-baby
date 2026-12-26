@@ -9,7 +9,8 @@ import { dirname, join } from 'node:path';
 import { makeBrain } from '../../brain.mjs';
 import { askingFirst } from '../../guard.mjs';
 import { createHands } from '../../hands.mjs';
-import { isOwn, modelFor, outOfReach, ownTurn, pageOnly, takeKey } from './own.mjs';
+import { createHold } from './hold.mjs';
+import { isOwn, modelFor, outOfReach, ownTurn, takeKey } from './own.mjs';
 import { browser, site } from './place.mjs';
 import { AGAIN, PAGES } from './tasks.mjs';
 import { doWay, fits, handOver, keepWay, watched } from './way.mjs';
@@ -31,17 +32,17 @@ let task, wrong = 0, way = given ? JSON.parse(readFileSync(given, 'utf8')) : nul
 try {
   const base = await browser(top, { ends }), { got, url } = await site((u) => AGAIN[task]?.pages?.[u] || PAGES[u], ends), hands = createHands({ cdpBase: base, dir: join(top, 'run') });
   ends.push(() => hands.close()); await hands.connect();
-  // It answers for the person: yes only when every address in the question is the test site's.
-  let asked = 0; const send = ({ question: q }) => { if (!q) return; asked++; const away = (q.text.match(/https?:\/\/[^\s"')]+/g) || []).some((a) => new URL(a).origin !== url); setImmediate(() => hands.answer(q.id, !away)); };
+  // It answers for the person, and everything is held to the test page (hold.mjs).
+  const hold = createHold({ site: url }); let asked = 0; const send = ({ question: q }) => { if (!q) return; asked++; const yes = hold.yes(q); setImmediate(() => hands.answer(q.id, yes)); };
   async function once(n, time, use) {
     task = n; got.length = 0; asked = 0; const text = AGAIN[n].ask(url), signal = AbortSignal.timeout(limit), t0 = Date.now(), want = AGAIN[n].way;
     const values = use ? fits(way, text, url) : null, row = { v: 1, run, model: brain.model, task: n, time, with: !!use, used: !!values };
     let r = null, w = null, words = text;
     if (values) {
-      hands.listen((question) => send({ question })); try { w = await doWay(way, values, { hands: pageOnly(askingFirst(hands)), site: url, signal }); } finally { hands.listen(null); }
+      hands.listen((question) => send({ question })); try { w = await doWay(way, values, { hands: hold.hands(askingFirst(hands)), site: url, signal }); } finally { hands.listen(null); }
       await nap(300); Object.assign(row, { way: w.what, did: w.did.length, wayMs: Date.now() - t0, sent: got.length, ...(w.why ? { why: w.why, at: w.step } : {}) }); words = handOver(text, w);
     }
-    const look = watched(hands); if (!w || ['stopped', 'unsure'].includes(w.what)) r = await ownTurn({ text: words, hands: look.hands, brain, signal, send });
+    const look = watched(hands); if (!w || ['stopped', 'unsure'].includes(w.what)) r = await ownTurn({ text: words, hands: look.hands, brain, signal, send, hold });
     if (r?.what === 'failed' && outOfReach(r.undone)) throw new Error(`stopped at ${n}: ${r.undone}`);
     await nap(300);
     Object.assign(row, { ok: AGAIN[n].ok(got) && (!r || r.what === 'answered'), ms: Date.now() - t0, turns: r?.usage?.turns || 0, think: r?.think || 0, asked, ...(r?.undone ? { undone: r.undone.slice(0, 200) } : {}) });

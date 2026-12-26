@@ -2,6 +2,7 @@
 // on its own test pages. Never import it from Orbit itself: what a person types, or their pages show, is not kept (AGENTS.md, rule 5).
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { OFF_PAGE } from './hold.mjs';
 
 // A call that reaches past the test browser, to the person's own apps and screen.
 export const offPage = (name, args) => !!args?.app || ['windows', 'screenshot', 'send_screenshot_to_phone'].includes(name);
@@ -15,9 +16,10 @@ export function createWhole({ now = Date.now } = {}) {
     end(words) { if (words) add({ who: 'model', ...(off ? { left: 'words' } : { words }) }); return list; },
     // For an agent: what it asks of Orbit's hands, and what it gets. From the first call past the test pages on, only the names are kept.
     hands: (hands) => ({ ...hands, async call(name, args = {}, o = {}) {
-      add({ who: 'model', call: name, ...(off ? { left: 'args' } : { args }) }); if (offPage(name, args)) off = true;
+      add({ who: 'model', call: name, ...(off ? { left: 'args' } : { args }) }); const away = offPage(name, args);
       const result = (r) => add({ who: 'hands', call: name, ok: !!r.ok, ...(r.outcome ? { outcome: r.outcome } : {}), ...(off ? { left: 'result' } : { result: r.text, ...(r.images?.length ? { pictures: r.images.length } : {}) }) });
-      try { const r = await hands.call(name, args, o); result(r); return r; } catch (e) { result({ ok: false, text: e.message }); throw e; }
+      // What the hold refused (hold.mjs) showed nothing.
+      try { const r = await hands.call(name, args, o); if (away && r.outcome !== OFF_PAGE) off = true; result(r); return r; } catch (e) { if (away) off = true; result({ ok: false, text: e.message }); throw e; }
     } }),
     // For a model with a key: its words and calls, and the results as it was given them, Orbit's notes included.
     brain: (brain) => ({ ...brain, converse(o) {

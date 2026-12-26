@@ -116,3 +116,14 @@ test("fastagent run from a shell is told apart from a mention of it", async () =
   for (const c of ['fastagent click Submit', 'CDP_BASE=http://127.0.0.1:9222 fastagent eval "1"', 'export CDP_BASE=x; fastagent eval "1"', 'sleep 2; fa open https://example.com', '~/.local/bin/fastagent snap', 'true && timeout 5 fastagent shot']) assert.ok(runsFastagent(c), c);
   for (const c of ['grep -r fastagent .', 'cd ~/Projects/fastagent && git log', 'ls ~/Projects/fastagent docs', 'which fastagent', 'git commit -m "fix fa link"']) assert.ok(!runsFastagent(c), c);
 });
+
+test('hands only (the benchmark): no tool, setting or server of its own, and a session that has one is closed', async () => {
+  const hands = { command: 'fa', args: ['mcp'], asks: true }, env = { HYPRLAND_INSTANCE_SIGNATURE: 'x' }, s = await start({ hands, env, handsOnly: true }), o = s.options;
+  assert.deepEqual([o.tools, o.settingSources, o.allowedTools, o.strictMcpConfig, o.skills], [[], [], [], true, []]); assert.doesNotMatch(o.systemPrompt.append, /hyprctl/);
+  const hook = async (tool_name) => { for (const h of o.hooks.PreToolUse) if (h.matcher === undefined) return (await h.hooks[0]({ tool_name, tool_input: {} })).hookSpecificOutput?.permissionDecision; };
+  assert.equal(await hook('mcp__fastagent__look'), undefined); for (const n of ['Bash', 'Read', 'mcp__claude_ai_Gmail__search_threads', 'mcp__fastagent_evil__look']) assert.equal(await hook(n), 'deny', n);
+  s.h.say('x'); const n = s.out.length; assert.equal((await asked(s, 'WebFetch', { url: 'https://a.b' }).r).behavior, 'deny'); assert.equal(s.out.length, n, 'nobody is asked');
+  assert.equal((await asked(s, 'mcp__fastagent__click', { target: 1 }).r).behavior, 'allow'); assert.match(asked(s, 'mcp__fastagent__open', { url: 'http://a.b' }).ask.text, /^Use the screen \(open\)/);
+  await s.push({ ...init, tools: ['mcp__fastagent__look'] }); assert.equal(s.h.up, true); await s.push({ ...init, tools: ['mcp__fastagent__look', 'Bash'] }); assert.equal(s.h.up, false); assert.match(s.out.at(-1).text, /Bash/);
+  const t = await start({ hands, env }); assert.equal(t.options.tools, undefined); assert.deepEqual(t.options.settingSources, ['user']); assert.ok(t.options.allowedTools.length);
+});

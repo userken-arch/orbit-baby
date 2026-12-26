@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeBrain } from '../brain.mjs';
 import { createHands } from '../hands.mjs';
+import { createHold } from '../dev/bench/hold.mjs';
 import { modelFor, outOfReach, ownTurn, pageOnly, takeKey } from '../dev/bench/own.mjs';
 import { createWhole, keepWhole } from '../dev/bench/whole.mjs';
 import { fakeModel } from '../dev/fake-model.mjs';
@@ -23,7 +24,7 @@ test('a task runs through the own loop, asks, and is kept word for word', async 
   const dir = mkdtempSync(join(tmpdir(), 'orbit-own-')), model = await fakeModel(), hands = createHands({ cdpBase: 'http://127.0.0.1:1', dir: join(dir, 'run'), command: () => ({ command: FA, args: ['mcp'] }) });
   t.after(() => { hands.close(); model.close(); rmSync(dir, { recursive: true, force: true }); });
   const whole = createWhole(), brain = whole.brain(makeBrain(modelFor('own:stand-in', { key: 'test-key', url: model.url }))), asked = [];
-  const go = (allow) => { const text = 'Open http://127.0.0.1:9/shop and look'; whole.start(text); return ownTurn({ text, hands, brain, signal: AbortSignal.timeout(10_000), send: ({ question: q }) => { if (q) { asked.push(q.text); setImmediate(() => hands.answer(q.id, allow)); } } }); };
+  const go = (allow) => { const text = 'Open http://127.0.0.1:9/shop and look'; whole.start(text); return ownTurn({ text, hands, brain, hold: createHold({ site: 'http://127.0.0.1:9' }), signal: AbortSignal.timeout(10_000), send: ({ question: q }) => { if (q) { asked.push(q.text); setImmediate(() => hands.answer(q.id, allow)); } } }); };
   const r = await go(true); assert.deepEqual([r.what, r.steps, r.bad], ['failed', 1, 0]); assert.match(r.undone, /only two pages/); assert.match(asked[0], /127\.0\.0\.1:9\/shop/); assert.equal(r.usage.turns, 2);
   const kept = whole.end(r.text); assert.deepEqual(kept.map((e) => e.who + (e.call ? ` ${e.call}` : '')), ['person', 'model', 'model open', 'hands', 'model', 'model give_up']);
   assert.match(kept[3].result, /\[1\] link "More information"/); assert.equal(kept[1].words, 'Let me see.'); assert.ok(!JSON.stringify(kept).includes('test-key'));

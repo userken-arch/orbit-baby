@@ -6,7 +6,7 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Start here (Ken, 26 December 2026)
 
-- [ ] **Agents in the benchmark are held to the test page** (`pageOnly`), before anybody measures one again: a `screenshot` goes to the model's provider and shows the person's whole screen. Mark old results as made without this. Seen 26 December 2026, see `HANDOFF.md`.
+- [x] **Agents in the benchmark are held to the test page** (26 December 2026): `dev/bench/hold.mjs`, for own keys, OpenCode, `auto` and Claude Code; the others are refused. Old results are shown apart. Tried with stand-ins only; what is left stands under Measure, "Held to the test page".
 - [ ] **`late` again, once fastagent can choose from an ordinary list** (`HANDOFF.md`, top). Until then its results don't count in the router's ranking.
 - [x] **First, two repairs to the benchmark** (26 December 2026): it also runs the **own key** (`run.mjs own:MODEL`), and it **keeps the whole run** for its own test pages (`bench-runs/`). Never for everyday use: rule 5.
   Tried with stand-ins only. How: [dev/MONITORING.md](dev/MONITORING.md), "The benchmark".
@@ -56,6 +56,13 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Measure
 
+- [ ] **Held to the test page: what is left** (26 December 2026; how it works: [dev/MONITORING.md](dev/MONITORING.md)).
+  - **OpenCode's `execute`** stays allowed, since its models call the hands from there. Not checked: whether a program in it can reach files or the network without Orbit's hands. Such a program is recorded as `Running code`, and doesn't end the run. Find out without a model before the next real run.
+  - OpenCode also reads the person's `AGENTS.md`, and settings in `agents/*.md`, which could allow a tool again; only `opencode.json(c)` and `config.json` are checked.
+  - **Claude Code** gets no tools, settings or servers of its own (`handsOnly` in `harness/claude.mjs`). Tried only against a scripted SDK; if the real one lists another tool at the start, the session is closed. So its results are for the hands alone, not for everyday use.
+  - **Codex, Gemini, Copilot and Cursor** aren't measured. Codex has a shell that reads files without asking, and features such as `computer_use` and `apps`; each would have to be turned off and checked.
+  - `--shell` can come back with the sandbox of rule 4.
+  - The router still ranks by results made without the limit. Measure its models again, then let it leave the old ones out.
 - [ ] **The benchmark runs with the person's own fastagent settings.** With godmode on, nothing is asked before a send. Give `run.mjs` empty settings as in `again.mjs` (`XDG_CONFIG_HOME`), after checking that OpenCode and the others still find their sign-in; then measure again, as `asked` and the times change.
 - [ ] **Rule 6, the first experiment:** the list of tool names (`byName`) always, against only after a wrong name. One weak model and a strong one, both through OpenCode (Claude Code never gets that list, so Opus there would measure nothing), `--times 3`.
   Look first whether Orbit can add to an error that OpenCode writes. Ask Ken before the Opus runs: they use Ken's limit. Then: a slip that comes back in several sessions is remembered for that
@@ -74,7 +81,6 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 - [ ] **The rest of the benchmark** ("Demystifying evals"). Checked 26 December 2026: `late` (0 of 7) and `notes` (0 of 5) can both be solved, and their checks are right (done by code in a private browser, **not through fastagent**).
   1. Solve every task once through fastagent's own steps, without a model: if that fails, the fault is in fastagent or the page, not the model. Then one strong model on all six.
   2. The own key, and keeping the whole run: built, not yet tried with a real model; see "Start here".
-     The agents can still reach the person's apps in a run (seen in the code: only the own key is held to the test page), and `run.mjs` says yes to a question that names no address, path or command. Decide whether they are held to the page too; old results may then not compare.
   3. Grow towards 20 tasks from real failures, some where the right thing is **not** to act. Report how often a model passes every time, not only the share.
 - [ ] **More tries for each model** before anything is built on the ranking: DeepSeek on `late` and `notes` (it was never tried on the two that nearly all others fail), then `--times 3` for all.
 - [ ] **Rule 6, a list of workarounds** in `docs/principles.md`: what it is, for which model, since when, what it costs, when it is tried without.

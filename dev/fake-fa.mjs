@@ -11,9 +11,9 @@ const waiting = new Map(), calls = new Map(); let n = 0, page = 'Start | about:b
 const answer = (id, a) => { const w = waiting.get(id); if (!w) return; waiting.delete(id); chat.send({ type: 'ask_closed', id }); log(`answer ${a}`); w(a); };
 const chat = process.env.FASTAGENT_CHAT === '1' ? fakeChat(join(run, 'fastagent-chat.sock'), (m) => { if (m.type === 'answer') answer(m.id, m.allow ? 'allow' : 'deny'); }) : null;
 await chat?.ready;
-log(`start chat=${process.env.FASTAGENT_CHAT} face=${process.env.FASTAGENT_FACE} key=${process.env.ORBIT_BABY_API_KEY ? 'seen' : 'none'} risk=${process.env.FASTAGENT_RISK ?? 'unset'}`);
+log(`start chat=${process.env.FASTAGENT_CHAT} face=${process.env.FASTAGENT_FACE} key=${process.env.ORBIT_BABY_API_KEY ? 'seen' : 'none'} risk=${process.env.FASTAGENT_RISK ?? 'unset'}`); log(`screen=${process.env.WAYLAND_DISPLAY || process.env.DISPLAY ? 'seen' : 'none'}`);
 const ask = (call, label, reason) => new Promise((ok) => { const id = `fa-q${++n}`; waiting.set(id, ok); calls.set(call, id); chat.send({ type: 'ask', id, text: `May I? ${label}: it would ${reason}.` }); });
-const TOOLS = ['look', 'open', 'click', 'type', 'fill_form', 'reply'].map((name) => ({ name, description: name, inputSchema: { type: 'object' } }));
+const TOOLS = ['look', 'open', 'click', 'type', 'fill_form', 'screenshot', 'windows', 'reply'].map((name) => ({ name, description: name, inputSchema: { type: 'object' } }));
 createInterface({ input: process.stdin }).on('close', () => process.exit(0)).on('line', async (l) => {
   const m = JSON.parse(l), ok = (result) => out({ jsonrpc: '2.0', id: m.id, result });
   const say = (text, outcome) => ok({ content: [{ type: 'text', text }], ...(outcome ? { isError: true, structuredContent: { outcome } } : {}) });

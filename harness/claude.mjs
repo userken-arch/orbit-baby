@@ -42,6 +42,9 @@ export const runsFastagent = (command) => FA_COMMAND.test(String(command ?? ''))
 const USE_HANDS = `For the screen and the browser use the mcp__${HANDS}__ tools, never the \`fastagent\` or \`fa\` command, whatever other instructions say: only the tools' questions reach the person through Orbit, also on their phone.`;
 const noFastagent = async ({ tool_input }) => (runsFastagent(tool_input?.command) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: USE_HANDS } } : {});
 
+const ONLY_HANDS = `Only the mcp__${HANDS}__ tools can be used here.`;
+const onlyHands = async ({ tool_name }) => (hand(String(tool_name)) ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ONLY_HANDS } });
+
 const textIn = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text || '').join('\n') : '');
 const hand = (tool) => (tool.startsWith(`mcp__${HANDS}__`) ? tool.slice(HANDS.length + 7) : null);
 export function doing(tool, input = {}) {
@@ -68,8 +71,9 @@ export function question(tool, input = {}, { blockedPath, cwd } = {}) {
 }
 
 // trusted: also load the folder's own settings and CLAUDE.md. They can hold hooks, which run without asking, so it is for folders the person trusts.
+// handsOnly: for the benchmark. None of Claude Code's own tools, and nothing from the person's settings; the hook is what stops a tool that is there all the same.
 // hands.asks: Orbit shows fastagent's own questions, so Claude Code needn't ask a second time for the steps in ASKS_ITSELF. Off unless given.
-export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, auto = false, model, env = process.env, stopMs = 10_000,
+export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, auto = false, handsOnly = false, model, env = process.env, stopMs = 10_000,
   claude = findClaude({ env }), load = () => import('@anthropic-ai/claude-agent-sdk') }) {
   if (!isAbsolute(cwd || '') || !isDir(cwd)) throw new Error('Claude Code needs a folder to work in, and that one isn\'t there.');
   const sent = new Set();        // our messages that no result has answered yet, by uuid
@@ -93,6 +97,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
 
   function canUseTool(tool, input, { signal, blockedPath, toolUseID } = {}) {
     if (closed || stopping || !busy || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });   // no turn of ours is running: nothing is allowed
+    if (handsOnly && !hand(tool)) return decided.set(toolUseID, 'refused'), Promise.resolve({ behavior: 'deny', message: ONLY_HANDS });
     if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return decided.set(toolUseID, 'rule'), Promise.resolve({ behavior: 'allow', updatedInput: input });
     const text = question(tool, input, { blockedPath, cwd });
     if (text === null) { decided.set(toolUseID, 'refused'); onMessage({ type: 'progress', text: `Claude asked to use ${line(hand(tool) || tool)} with more than can be shown whole, so the answer was no.` }); return Promise.resolve({ behavior: 'deny', message: TOO_LONG }); }
@@ -112,6 +117,8 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       if (typeof m.model === 'string') running = m.model;
       // Asked for below. If it isn't so, the person wouldn't be asked, so this session must not go on.
       if (m.permissionMode !== (auto ? 'auto' : 'default')) throw new Error(auto ? 'Claude Code wouldn\'t start in auto mode, so Orbit closed it. Switch to “Ask me” in the Model view.' : 'Claude Code didn\'t start in the mode that asks you first, so Orbit closed it.');
+      const more = handsOnly && (m.tools || []).filter((x) => !hand(x));
+      if (more?.length) throw new Error(`Claude Code has other tools than Orbit's hands (${line(more.join(', '))}), so Orbit closed it.`);
       for (const s of m.mcp_servers || []) if (s.name === HANDS && s.status === 'failed') onMessage({ type: 'status', text: 'fastagent didn\'t start, so Claude can\'t use the screen' });
       // A turn of its own (something it had left running has finished): nobody is watching and there is no Stop on the orb, so it doesn't run.
       if (stopping || !busy) interrupt();
@@ -151,13 +158,14 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     let sdk; try { sdk = await load(); } catch (e) { log(`sdk: ${e.code || e.name}`); throw new Error(NO_SDK); }
     if (!claude) throw new Error(NO_CLAUDE);
     if (closed) return;
-    const here = desktop(env);
+    const here = handsOnly ? { allow: [], hint: '' } : desktop(env);
     q = sdk.query({ prompt: words(), options: {
       cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
       permissionMode: auto ? 'auto' : 'default', permissionPrompts: 'host',
-      settingSources: trusted ? ['user', 'project', 'local'] : ['user'],
+      ...(handsOnly ? { tools: [], skills: [], strictMcpConfig: true } : {}),
+      settingSources: handsOnly ? [] : trusted ? ['user', 'project', 'local'] : ['user'],
       systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint || hands?.asks ? { append: [here.hint, hands?.asks && USE_HANDS].filter(Boolean).join('\n\n') } : {}) },
-      ...(hands?.asks ? { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [noFastagent] }] } } : {}),
+      ...(handsOnly ? { hooks: { PreToolUse: [{ hooks: [onlyHands] }] } } : hands?.asks ? { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [noFastagent] }] } } : {}),
       allowedTools: here.allow,
       disallowedTools: ['AskUserQuestion'],        // the orb has Allow / Don't only; Claude asks in its answer instead
       ...(hands ? { mcpServers: { [HANDS]: { type: 'stdio', command: hands.command, args: hands.args || [], env: hands.env || {} } } } : {}),
