@@ -56,7 +56,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
   Then shorten by what matters and not by length: "Less text for small models" in [docs/parts.md](docs/parts.md).
 - [ ] **Web search as one tool, also during tasks with an own key** ([docs/parts.md](docs/parts.md)). Test: a task that needs a fact from the web and then uses it on a page; a result that gives orders isn't obeyed.
 - [ ] **Own key: ready actions for apps** ([docs/parts.md](docs/parts.md), "The own key becomes a full harness"). After the first memory test; begin with one app, such as a music player through `playerctl`. Free commands wait for the sandbox.
-- [ ] **A way to report security faults in private** (article 11). GitHub's private reporting is on since 26 December 2026 (Ken's yes). Still missing: a short `SECURITY.md`: where to report, what to expect, which versions.
+- [x] **A way to report security faults in private** (article 11). GitHub's private reporting is on since 26 December 2026 (Ken's yes). `SECURITY.md` added (27 December 2026): where to report, what to include, and what happens after reporting. It says Orbit has no published supported-version policy and asks reporters for the commit or branch they used; no response deadline is promised.
   fastagent has no `SECURITY.md` either; that is for its own session.
 - [ ] **Before the next push:** read `TODO.md`, `HANDOFF.md` and `docs/` for faults somebody could use against people who already run Orbit. Mend those first, or keep the details out of the public files. A missing feature, such as the sandbox, may be named; users should know.
 - [ ] **Say for every item here which part it is for:** agents, own key, or both ([docs/parts.md](docs/parts.md)).
