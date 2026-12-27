@@ -1,5 +1,11 @@
 # Handoff: start here (27 December 2026)
 
+**OpenCode's system-managed settings can change the benchmark's tool list.** With OpenCode 2.5.0, the local scripted provider saw only `execute` with an empty system settings directory. With a synthetic system policy in a private mount namespace, it saw an additional built-in tool on both requests for the task. The benchmark's permissions were identical in both runs. The mock fastagent received one `look` per run, and the provider got `Start | about:blank` back both times.
+
+All 230 JS tests passed with private loopback. The probe used a mock browser, private network and profile, and no real settings, sign-ins or model quota. Only the added tool's exposure was checked. Keeping the OpenCode tool list limited under system policy and verifying that limit before live measurements are still open. [TODO](TODO.md#measure)
+
+## Earlier on 27 December 2026
+
 **`late` passed without a model on the rebuilt fastagent.** Orbit's launcher resolved to the release binary built from the checkout at `e9954aa`. Through Orbit's hands and the benchmark's test-page gate, a fresh fastagent session opened the fixture in a private headless Chromium profile, filled Amina and Friday, and showed both values before clicking Book. The site received exactly one `/book` submission with `["Amina","Friday"]`, which passed the existing task check. No running Orbit app or connected agent was found to restart. No model quota was used. Real-model reruns and the router's rankings remain open.
 
 ## Earlier on 27 December 2026
