@@ -145,3 +145,52 @@ test('an unknown tool is told the real names, and fastagent is never called', as
   names = ['look', 'click']; call(3); m = await reply(3); assert.doesNotMatch(m.result.content[0].text, /send_screenshot_to_phone/);
   assert.deepEqual(asked, []);
 });
+
+test('a call outside a turn is refused with a next step, and fastagent is never reached', async (t) => {
+  const line = new PassThrough(), said = []; line.write = (l) => { said.push(JSON.parse(l)); return true; };
+  let connects = 0; const asked = [];
+  const hands = { connect: async () => { connects++; return { tools: [{ name: 'look' }] }; }, call: async (name, args) => { asked.push([name, args]); return { ok: true, text: '', images: [] }; } };
+  serveHands(line, hands, { allowed: () => false }); t.after(() => phoneFor(null));
+  line.emit('data', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look","arguments":{}}}\n');
+  const m = await until(() => said.find((x) => x.id === 1)), text = m.result.content[0].text;
+  assert.equal(m.result.isError, true); assert.equal(m.result.structuredContent.outcome, 'cancelled');
+  assert.match(text, /Not done: the person has stopped this/); assert.match(text, /Stop here and wait for the person to ask again; do not retry\./);
+  assert.deepEqual([connects, asked], [0, []]);
+});
+
+test('an unknown method names the real methods, and fastagent is never reached', async (t) => {
+  const line = new PassThrough(), said = []; line.write = (l) => { said.push(JSON.parse(l)); return true; };
+  let connects = 0; const asked = [];
+  const hands = { connect: async () => { connects++; return { tools: [{ name: 'look' }] }; }, call: async (name, args) => { asked.push([name, args]); return { ok: true, text: '', images: [] }; } };
+  serveHands(line, hands, { allowed: () => true }); t.after(() => phoneFor(null));
+  line.emit('data', '{"jsonrpc":"2.0","id":1,"method":"bogus"}\n');
+  const m = await until(() => said.find((x) => x.id === 1));
+  assert.equal(m.error.code, -32601); assert.match(m.error.message, /Method not found\. Use initialize, ping, tools\/list, or tools\/call\./);
+  assert.deepEqual([connects, asked], [0, []]);
+});
+
+test('a turn stopped before the call is refused with a next step, and no tool is called', async (t) => {
+  const line = new PassThrough(), said = []; line.write = (l) => { said.push(JSON.parse(l)); return true; };
+  const asked = []; let open = true;
+  const hands = { connect: async () => { open = false; return { tools: [{ name: 'look' }] }; }, call: async (name, args) => { asked.push([name, args]); return { ok: true, text: '', images: [] }; } };
+  serveHands(line, hands, { allowed: () => open }); t.after(() => phoneFor(null));
+  line.emit('data', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look","arguments":{}}}\n');
+  const m = await until(() => said.find((x) => x.id === 1)), text = m.result.content[0].text;
+  assert.equal(m.result.isError, true); assert.equal(m.result.structuredContent.outcome, 'cancelled');
+  assert.match(text, /Stopped\. Do not try again in this turn; wait for the person to ask again\./);
+  assert.deepEqual(asked, []);
+});
+
+test('a picture that cannot be taken names the next step, and is tried only once per call', async (t) => {
+  const line = new PassThrough(), said = []; line.write = (l) => { said.push(JSON.parse(l)); return true; };
+  const asked = []; let failure = { ok: false, text: '', images: [], outcome: 'person_denied' };
+  const hands = { connect: async () => ({ tools: [{ name: 'screenshot' }] }), call: async (name, args) => { asked.push([name, args]); return failure; } };
+  serveHands(line, hands, { allowed: () => true }); phoneFor(async () => {}); t.after(() => phoneFor(null));
+  const call = (id) => line.emit('data', JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'send_screenshot_to_phone', arguments: {} } }) + '\n');
+  call(1); let m = await until(() => said.find((x) => x.id === 1));
+  assert.equal(m.result.structuredContent.outcome, 'person_denied');
+  assert.match(m.result.content[0].text, /No picture could be taken\. Tell the person, and do not take another picture unless they ask again\./);
+  failure = { ok: false, text: 'The person said no', images: [], outcome: 'person_denied' }; call(2); m = await until(() => said.find((x) => x.id === 2));
+  assert.match(m.result.content[0].text, /The person said no\. Tell the person, and do not take another picture unless they ask again\./);
+  assert.deepEqual(asked, [['screenshot', {}], ['screenshot', {}]]);
+});

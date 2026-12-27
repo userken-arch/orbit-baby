@@ -42,9 +42,9 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
 - [ ] **Rule 1, several refusals in a row stop the turn.** Count them in `harness/index.mjs`, for every agent; 3 in a row to begin with.
   Test: a stand-in agent that keeps asking is stopped, and the orb says why.
 - [ ] **Rule 3, the question for a script the agent has just written also shows the script.** If it is too long, as for any command. Test: `bash x.sh` after writing `x.sh`.
-- [ ] **Rule 9:**
+- [x] **Rule 9:**
   - [x] "There is no such tool." (`serveHands` in `harness/index.mjs`) lists the real names (27 December 2026): the same names `tools/list` returns, with the phone screenshot tool included only when `tools/list` includes it. A focused stand-in test in `test/telegram.test.mjs` checks the names are returned and fastagent is never called; it failed against the old wording and passes now. [Handoff](HANDOFF.md)
-  - [ ] Then look at the other refusals. Test: each one an agent can do something about names a next step.
+  - [x] The other refusals reviewed (27 December 2026): every refusal `serveHands` itself authors now names a next step — a call outside a turn stops and waits without retrying, a stopped turn does not try again this turn, a failed phone picture tells the person and takes no other picture unasked (fastagent's own text and outcome kept), and an unknown method names the real methods. Focused stand-in tests in `test/telegram.test.mjs` failed against the old wording and pass now, including that fastagent receives no call when a request is refused before the call. Fastagent's and `guard.mjs`'s own result texts are passed through unchanged; they already name the cause and the next step. [Handoff](HANDOFF.md)
 - [ ] **Rule 10:** the open conversation survives a restart of Orbit: keep the session's id, agent and folder in a file only Ken can read, until `/new`. Decide first how long.
   Test: a stand-in agent, then Orbit, stopped partway; it goes on, and nothing sent is sent again.
 - [ ] **The memory about the person, without history** ("Knowing the person" in [docs/memory.md](docs/memory.md); decided by Ken). First piece only: "remember this", the short page, seeing and deleting it, `/private`.
