@@ -31,10 +31,8 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
 ## Build
 
 - [x] **Rule 1:** a long change to a file is shown in parts, and Allow stands only under the last (26 December 2026).
-- [ ] **Rule 4, a limit on what an agent can reach**, files and network together, and no questions inside it. Orbit adds no sandbox for Claude Code or the ACP agents. Design first, for Ken to read; no code before that.
-  Seen 26 December 2026: the Claude Agent SDK takes a `sandbox` option (`SandboxSettings`), which `harness/claude.mjs` doesn't set; try that before anything home-made.
-  On this computer `bwrap` is installed and `socat` isn't; check whether Claude Code's sandbox needs it.
-  Tests: a planted fake secret can't be read, nor sent to a test server; an ordinary command in the folder asks nothing, one that reaches outside does.
+- [ ] **Rule 4, a limit on what an agent can reach**, files and network together, and no questions inside it. Claude Code only now gets the Agent SDK sandbox (`SandboxSettings`) with fail-closed startup, the project folder and private session scratch as its writable places, no network, and outside built-in file paths routed to Orbit's one-time question. In-folder reads can pass without a question; writes still keep Rule 1's review. ACP agents remain unsandboxed pending their own designs.
+  Focused stand-in tests check the settings, scratch cleanup, in-folder read, outside path question and symlink escape question. The OS sandbox has not been exercised here: `/usr/bin/bwrap` exists but `socat` is absent, and Claude's Linux sandbox requires both. Still to prove: a fake secret outside the project cannot be read or sent to a local capture server; an ordinary in-folder command runs without a question; outside shell/file actions stay blocked or ask at the boundary. [Handoff](HANDOFF.md)
 - [ ] **Rule 4, only the keys it needs.** Decide what each agent needs from the environment (its own sign-in may be there), and pass on no other keys.
   Test: a fake key in Orbit's environment isn't seen by any agent.
 - [ ] **Rule 2, page text is marked as not to be obeyed.** Orbit's own loop says so in its prompt (`SYSTEM` in `agent.mjs`). What `serveHands` in `harness/index.mjs` passes on to

@@ -3,14 +3,21 @@
 // The SDK runs Claude Code without its terminal: here it is the `claude` the person has installed, with their login and their
 // settings. One session stays open; each say() goes into it, and canUseTool is where Claude Code asks and waits for the person.
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { accessSync, chmodSync, constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createSteps, wrong } from './steps.mjs';
 import { inParts, MAX_ASK, seen } from './words.mjs';
 import { desktop } from './desktop.mjs';
 
 const HANDS = 'fastagent';
+const SCRATCHES = new Set();
+function cleanupScratchFolders() { for (const path of SCRATCHES) rmSync(path, { recursive: true, force: true }); SCRATCHES.clear(); }
+function keepScratch(path) { if (!SCRATCHES.size) process.once('exit', cleanupScratchFolders); SCRATCHES.add(path); }
+function removeScratch(path) { rmSync(path, { recursive: true, force: true }); SCRATCHES.delete(path); if (!SCRATCHES.size) process.off('exit', cleanupScratchFolders); }
+const RUNTIME_PATHS = process.platform === 'darwin'
+  ? ['/usr', '/bin', '/sbin', '/System/Library', '/Library/Apple/System/Library']
+  : ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d', '/etc/ssl', '/etc/ca-certificates', '/etc/hosts', '/etc/resolv.conf', '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/localtime', '/etc/timezone', '/etc/profile', '/etc/profile.d', '/etc/bash.bashrc', '/etc/os-release', '/dev', '/proc', '/sys'];
 const WRITES = /^(Edit|MultiEdit|Write|NotebookEdit)$/;
 export const TOO_LONG = 'That is too long to show the person whole, so it was not run. Do it in smaller steps that can each be read.';
 const NO_SDK = 'Orbit needs the Claude Agent SDK to talk to Claude Code, and it isn\'t installed. In Orbit\'s folder, run: npm install';
@@ -59,6 +66,35 @@ export function doing(tool, input = {}) {
 }
 // The real thing, with everything it was given.
 const outside = (p, cwd) => { if (!p || !cwd) return false; const r = relative(cwd, p); return r === '..' || /^\.\.[\\/]/.test(r) || isAbsolute(r); };
+const FILE_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Glob', 'Grep', 'LS']);
+const READ_TOOLS = new Set(['Read', 'LS']);
+const RECURSIVE_FILE_TOOLS = new Set(['Glob', 'Grep']);
+function resolvedPath(path, cwd) {
+  if (typeof path !== 'string' || !path || !cwd) return null;
+  const raw = path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+  let at = resolve(cwd, raw), tail = [];
+  for (;;) {
+    try { return resolve(realpathSync(at), ...tail); }
+    catch {
+      try { lstatSync(at); return null; } catch {}
+      const parent = dirname(at); if (parent === at) return null;
+      tail.unshift(basename(at)); at = parent;
+    }
+  }
+}
+function insidePath(path, cwd) { const actual = resolvedPath(path, cwd); return !!actual && !outside(actual, realpathSync(cwd)); }
+function filePathOutside(tool, input, cwd, blockedPath) {
+  if (!FILE_TOOLS.has(tool)) return null;
+  if (blockedPath && !insidePath(blockedPath, cwd)) return resolvedPath(blockedPath, cwd) || blockedPath;
+  const paths = tool === 'Glob' || tool === 'Grep' || tool === 'LS' ? [input.path || cwd] : [input.file_path || input.notebook_path || input.path];
+  for (const path of paths) { const actual = resolvedPath(path, cwd); if (!actual || outside(actual, realpathSync(cwd))) return actual || path || null; }
+  return null;
+}
+function fileToolInside(tool, input, cwd, blockedPath) {
+  if (!FILE_TOOLS.has(tool) || (blockedPath && !insidePath(blockedPath, cwd))) return false;
+  const paths = tool === 'Glob' || tool === 'Grep' || tool === 'LS' ? [input.path || cwd] : [input.file_path || input.notebook_path || input.path];
+  return paths.every((p) => insidePath(p, cwd));
+}
 const MAX_SCRIPT = 1_000_000;   // a named file bigger than this is too long to show whole, as a long command is
 // What a command will run, when it names a file the agent has just written (`written`): the file as it stands now, in a block for the question.
 // '' when it names none (or one that is no longer there); null when a named file is too big to read here, so the question is too long to show whole.
@@ -96,6 +132,20 @@ export function question(tool, input = {}, { blockedPath, cwd, scripts } = {}) {
 export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, auto = false, handsOnly = false, model, env = process.env, stopMs = 10_000,
   claude = findClaude({ env }), load = () => import('@anthropic-ai/claude-agent-sdk') }) {
   if (!isAbsolute(cwd || '') || !isDir(cwd)) throw new Error('Claude Code needs a folder to work in, and that one isn\'t there.');
+  let scratch;
+  try { scratch = mkdtempSync(join(tmpdir(), 'orbit-claude-')); chmodSync(scratch, 0o700); }
+  catch (e) { if (scratch) rmSync(scratch, { recursive: true, force: true }); throw new Error(`Orbit couldn't prepare Claude Code's private scratch folder (${e.code || e.name}).`); }
+  let realCwd; try { realCwd = realpathSync(cwd); } catch { rmSync(scratch, { recursive: true, force: true }); throw new Error('Claude Code needs a project folder that can be resolved safely.'); }
+  keepScratch(scratch);
+  const outsideFileQuestion = async ({ tool_name, tool_input }) => {
+    const tool = String(tool_name);
+    if (!FILE_TOOLS.has(tool)) return {};
+    const recursive = RECURSIVE_FILE_TOOLS.has(tool);
+    return recursive || !fileToolInside(tool, tool_input || {}, realCwd) ? {
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: recursive ? 'Search can follow paths outside the project folder Orbit gave Claude.' : 'This file is outside the project folder Orbit gave Claude.' },
+    } : {};
+  };
+  const cleanupScratch = () => removeScratch(scratch);
   const sent = new Set();        // our messages that no result has answered yet, by uuid
   let q = null, up = false, closed = false, id = resume || null, busy = false, stopping = false, held = null, timer = null;
   let running;                                      // the model it says it uses
@@ -119,9 +169,10 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   function canUseTool(tool, input, { signal, blockedPath, toolUseID } = {}) {
     if (closed || stopping || !busy || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });   // no turn of ours is running: nothing is allowed
     if (handsOnly && !hand(tool)) return decided.set(toolUseID, 'refused'), Promise.resolve({ behavior: 'deny', message: ONLY_HANDS });
+    if (READ_TOOLS.has(tool) && fileToolInside(tool, input, realCwd, blockedPath)) return decided.set(toolUseID, 'rule'), Promise.resolve({ behavior: 'allow', updatedInput: input });
     if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return decided.set(toolUseID, 'rule'), Promise.resolve({ behavior: 'allow', updatedInput: input });
     const scripts = tool === 'Bash' && typeof input.command === 'string' ? scriptsIn(input.command, cwd, written, cwd) : undefined;
-    const text = question(tool, input, { blockedPath, cwd, scripts });
+    const text = question(tool, input, { blockedPath: filePathOutside(tool, input, realCwd, blockedPath) || blockedPath, cwd: realCwd, scripts });
     if (text === null) { decided.set(toolUseID, 'refused'); onMessage({ type: 'progress', text: `Claude asked to use ${line(hand(tool) || tool)} with more than can be shown whole, so the answer was no.` }); return Promise.resolve({ behavior: 'deny', message: TOO_LONG }); }
     let frozen = input; try { frozen = structuredClone(input); } catch { try { frozen = JSON.parse(JSON.stringify(input)); } catch {} }   // what is allowed is what was shown, even if the caller mutates its object
     return new Promise((ok) => {
@@ -186,11 +237,16 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     const here = handsOnly ? { allow: [], hint: '' } : desktop(env);
     q = sdk.query({ prompt: words(), options: {
       cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
+      sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+        filesystem: { denyRead: ['/'], allowRead: [...new Set([...RUNTIME_PATHS.map((p) => { try { return realpathSync(p); } catch { return p; } }), realCwd, scratch])], allowWrite: [realCwd, scratch] }, network: { covers: 'everything', allowedDomains: [], deniedDomains: ['*'], strictAllowlist: true } },
       permissionMode: auto ? 'auto' : 'default', permissionPrompts: 'host',
       ...(handsOnly ? { tools: [], skills: [], strictMcpConfig: true } : {}),
       settingSources: handsOnly ? [] : trusted ? ['user', 'project', 'local'] : ['user'],
       systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint || hands?.asks ? { append: [here.hint, hands?.asks && USE_HANDS].filter(Boolean).join('\n\n') } : {}) },
-      ...(handsOnly ? { hooks: { PreToolUse: [{ hooks: [onlyHands] }] } } : hands?.asks ? { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [noFastagent] }] } } : {}),
+      hooks: { PreToolUse: [
+        ...(handsOnly ? [{ hooks: [onlyHands] }] : [{ hooks: [outsideFileQuestion] }]),
+        ...(hands?.asks && !handsOnly ? [{ matcher: 'Bash', hooks: [noFastagent] }] : []),
+      ] },
       allowedTools: here.allow,
       disallowedTools: ['AskUserQuestion'],        // the orb has Allow / Don't only; Claude asks in its answer instead
       ...(hands ? { mcpServers: { [HANDS]: { type: 'stdio', command: hands.command, args: hands.args || [], env: hands.env || {} } } } : {}),
@@ -221,6 +277,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   function end(why) {
     if (closed) return; closed = true;
     refuseAll(); wake?.(); try { q?.close(); } catch {}
+    cleanupScratch();
     const was = up; up = false;
     clearTimeout(timer); const told = busy; if (told) reply(why || 'Stopped.');
     if (was || why) onChange(false);

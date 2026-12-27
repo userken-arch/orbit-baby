@@ -1,8 +1,8 @@
 // The Claude harness against a scripted Agent SDK: no account, no quota.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asksItself, cleanEnv, createClaude, doing, question } from '../harness/claude.mjs';
 
@@ -38,6 +38,45 @@ test('it always starts in the mode that asks, and a session in another mode is c
   const s = await start(); assert.equal(s.options.permissionMode, 'default'); assert.equal(s.options.allowDangerouslySkipPermissions, undefined); assert.deepEqual(s.options.settingSources, ['user']);
   s.h.say('x'); await s.push({ ...init, permissionMode: 'auto' });
   assert.equal(s.shut, true); assert.equal(s.h.up, false); assert.match(s.out.at(-1).text, /asks you first/);
+});
+test('shell sandbox is enabled fail-closed, private scratch is cleaned, and network is denied', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-claude-project-')); let s;
+  try {
+    s = await start({ cwd: dir });
+    const sandbox = s.options.sandbox;
+    assert.equal(sandbox.enabled, true); assert.equal(sandbox.failIfUnavailable, true);
+    assert.equal(sandbox.autoAllowBashIfSandboxed, true); assert.equal(sandbox.allowUnsandboxedCommands, false);
+    assert.deepEqual(sandbox.filesystem.denyRead, ['/']);
+    assert.ok(sandbox.filesystem.allowRead.includes(dir));
+    assert.ok(!sandbox.filesystem.allowRead.includes(homedir()));
+    assert.deepEqual(sandbox.filesystem.allowWrite.slice(0, 1), [dir]);
+    assert.equal(sandbox.filesystem.allowWrite.length, 2); assert.ok(existsSync(sandbox.filesystem.allowWrite[1]));
+    assert.deepEqual(sandbox.network, { covers: 'everything', allowedDomains: [], deniedDomains: ['*'], strictAllowlist: true });
+    s.h.close(); s = null; assert.equal(existsSync(sandbox.filesystem.allowWrite[1]), false);
+  } finally { s?.h.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('file tools work silently inside the folder; outside and symlinked paths ask first', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-claude-project-')), outsideDir = mkdtempSync(join(tmpdir(), 'orbit-claude-secret-'));
+  let s;
+  try {
+    const secret = join(outsideDir, 'fake-secret'); writeFileSync(secret, 'FAKE_SECRET_DO_NOT_SEND');
+    symlinkSync(outsideDir, join(dir, 'outside-link'), 'dir');
+    s = await start({ cwd: dir }); s.h.say('inspect files');
+    const boundary = s.options.hooks.PreToolUse[0].hooks[0];
+    assert.deepEqual(await boundary({ tool_name: 'Read', tool_input: { file_path: join(dir, 'notes.md') } }), {});
+    assert.deepEqual(await boundary({ tool_name: 'mcp__fastagent__look', tool_input: {} }), {});
+    assert.equal((await boundary({ tool_name: 'Grep', tool_input: { path: dir, pattern: 'secret' } })).hookSpecificOutput.permissionDecision, 'ask');
+    const forceQuestion = await boundary({ tool_name: 'Read', tool_input: { file_path: secret } });
+    assert.equal(forceQuestion.hookSpecificOutput.permissionDecision, 'ask');
+    const inside = asked(s, 'Read', { file_path: join(dir, 'notes.md') });
+    assert.equal((await inside.r).behavior, 'allow'); assert.equal(inside.ask, undefined);
+    const outside = asked(s, 'Read', { file_path: secret });
+    assert.ok(outside.ask); assert.match(outside.ask.text, /Outside the folder it works in:/); assert.match(outside.ask.text, /fake-secret/);
+    s.h.send({ type: 'answer', id: outside.ask.id, allow: false }); assert.equal((await outside.r).behavior, 'deny');
+    const linked = asked(s, 'Write', { file_path: join(dir, 'outside-link', 'new-file'), content: 'no' });
+    assert.ok(linked.ask); assert.match(linked.ask.text, /Outside the folder it works in:/); assert.match(linked.ask.text, /outside-link/);
+    s.h.send({ type: 'answer', id: linked.ask.id, allow: true }); assert.equal((await linked.r).behavior, 'allow');
+  } finally { s?.h.close(); rmSync(dir, { recursive: true, force: true }); rmSync(outsideDir, { recursive: true, force: true }); }
 });
 test('allow lets the very thing through, once', async () => {
   const s = await start(); s.h.say('x'); const { r, ask } = asked(s);
