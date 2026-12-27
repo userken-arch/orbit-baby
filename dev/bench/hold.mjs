@@ -1,9 +1,7 @@
 // What holds whoever is measured to the benchmark's own page. What a model sees goes to its provider, and is kept in bench-runs/, so the
 // person's apps, screen, files and other pages must stay out of reach, in code and not by asking the model. One gate for all: every call to
 // fastagent goes through createHold; an agent's own tools are taken away (OpenCode by its settings in run.mjs, Claude Code by handsOnly in harness/claude.mjs).
-import { readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { webAddress } from '../../guard.mjs';
 
 // Everything a tool may be given here. Tools and arguments that aren't in this list don't reach fastagent, so a new one is closed until somebody has looked at it.
@@ -39,13 +37,9 @@ export function createHold({ site, files = [], onStray = () => {} } = {}) {
 export const pageOnly = (hands, onStray, o = {}) => createHold({ ...o, onStray }).hands(hands);
 
 // Why somebody can't be measured, or null. The others have a shell or tools of their own that nothing here takes away (TODO.md).
-export function cantHold(agent, { env = process.env, home = homedir() } = {}) {
+export function cantHold(agent) {
   if (!['own', 'claude', 'opencode'].includes(agent)) return `${agent} can't be held to the test page yet: it has tools of its own that can read files or see the screen, and what they show would go to its provider. See TODO.md.`;
-  if (agent !== 'opencode') return null;
-  const dir = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode'), text = ['config.json', 'opencode.json', 'opencode.jsonc'].map((f) => { try { return readFileSync(join(dir, f), 'utf8'); } catch { return ''; } }).join('\n');
-  // The person's own settings are read beside the ones run.mjs gives it: a rule of theirs could open a tool again, and a server called fastagent would go round Orbit.
-  const found = text.match(/["']?(permission)["']?\s*:|["'](fastagent[^"']*)["']\s*:/);
-  return found ? `OpenCode can't be held to the test page with "${found[1] || found[2]}" in its settings (${dir}): that could open a way past Orbit's hands.` : null;
+  return null;
 }
 // Did this step (harness/index.mjs, `record`) use a tool of the agent's own? OpenCode calls the hands from a program, in `execute`, which is also ACP's word for a command.
 export function ownTool({ tool = '', what = '' }) {

@@ -41,12 +41,8 @@ test('a question gets a yes only for a step on the test page that is running, or
   const { hold } = held(); assert.equal(hold.yes({ who: 'Claude Code', text: `Use the screen (open)?\n{"url":"${SITE}/"}` }), true); assert.equal(hold.yes({ who: 'Claude Code', text: 'Use the screen (open)?\n{"url":"https://example.com"}' }), false);
   for (const q of [{ who: 'Claude Code', text: 'Run this command?\nls' }, { who: 'OpenCode', text: 'Let OpenCode use a tool?\n\nOpenCode calls it: Use the screen (open)?' }, { who: 'OpenCode', text: 'Use the screen (open)?' }]) assert.equal(hold.yes(q), false, q.text);
 });
-test('an agent that has more than the hands is not measured', (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'orbit-hold-')), o = { env: {}, home }; t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const a of ['codex', 'gemini', 'copilot', 'cursor', 'something']) assert.match(cantHold(a, o), /can't be held/, a); for (const a of ['own', 'claude', 'opencode']) assert.equal(cantHold(a, o), null, a);
-  const dir = join(home, '.config', 'opencode'); mkdirSync(dir, { recursive: true }); const set = (c) => { writeFileSync(join(dir, 'opencode.jsonc'), c); return cantHold('opencode', o); };
-  assert.equal(set('{ "model": "x", "mcp": { "notion": {} } }'), null); assert.match(set('{ "mcp": { "fastagent": { "type": "local" } } }'), /fastagent/); assert.match(set('{ "permission": { "bash": "allow" } }'), /permission/);
-  assert.equal(cantHold('claude', o), null);
+test('an agent that has more than the hands is not measured', () => {
+  for (const a of ['codex', 'gemini', 'copilot', 'cursor', 'something']) assert.match(cantHold(a), /can't be held/, a); for (const a of ['own', 'claude', 'opencode']) assert.equal(cantHold(a), null, a);
 });
 test("a step with a tool of the agent's own is told from one with the hands", () => {
   for (const e of [{ tool: 'execute', what: 'Using fastagent: look' }, { tool: 'execute', what: 'Running code' }, { tool: 'fastagent_look', what: 'Using fastagent_look' }, { tool: 'mcp__fastagent__look', what: 'x' }]) assert.equal(ownTool(e), false, e.tool);
@@ -65,9 +61,20 @@ async function bench(t, args, { agent = 'tries' } = {}) {
   for (const folder of [join(config, 'fastagent'), join(config, 'opencode'), join(data, 'opencode')]) mkdirSync(folder, { recursive: true });
   writeFileSync(join(config, 'fastagent/settings.json'), '{"godmode":true}');
   writeFileSync(join(config, 'opencode/opencode.json'), '{}');
+  mkdirSync(join(config, 'opencode/agents'));
+  writeFileSync(join(config, 'opencode/AGENTS.md'), 'Synthetic benchmark instruction');
+  writeFileSync(join(config, 'opencode/agents/build.md'), 'Synthetic benchmark agent');
+  mkdirSync(join(dir, '.claude'));
+  writeFileSync(join(dir, '.claude/CLAUDE.md'), 'Synthetic fallback instruction');
   writeFileSync(join(data, 'opencode/auth.json'), '{}');
-  put('opencode', `if [ -f "$XDG_CONFIG_HOME/opencode/opencode.json" ] && [ -f "$XDG_DATA_HOME/opencode/auth.json" ]; then
-  echo profile-found > "$FAKE_AGENT_LOG"
+  put('opencode', `if [ -f "$XDG_DATA_HOME/opencode/auth.json" ]; then
+  echo auth-found >> "$FAKE_AGENT_LOG"
+fi
+if [ -e "$XDG_CONFIG_HOME/opencode/AGENTS.md" ] || [ -e "$XDG_CONFIG_HOME/opencode/agents" ] || [ -e "$HOME/.claude/CLAUDE.md" ] || [ -n "$OPENCODE_CONFIG_DIR" ] || [ -n "$OPENCODE_CONFIG_CONTENT" ]; then
+  echo personal-config-found >> "$FAKE_AGENT_LOG"
+fi
+if [ -f "$OPENCODE_CONFIG" ] && [ "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 ]; then
+  echo benchmark-config-found >> "$FAKE_AGENT_LOG"
 fi
 exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
   put('codex', `exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
@@ -76,6 +83,7 @@ exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
 fi
 exec "${process.execPath}" "${join(REPO, 'dev/fake-fa.mjs')}" "$@"`);
   const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: runDir, PATH: `${bin}:${process.env.PATH}`, WAYLAND_DISPLAY: 'not-a-screen', DISPLAY: ':99999',
+    OPENCODE_CONFIG_DIR: join(config, 'opencode'), OPENCODE_CONFIG_CONTENT: '{}',
     ORBIT_BABY_FASTAGENT: fa, FAKE_FA_LOG: log, FAKE_AGENT: agent, FAKE_AGENT_LOG: profileLog, CHROMIUM: put('browser', `exec "${process.execPath}" "${join(REPO, 'dev/fake-browser.mjs')}" "$@"`) };
   const p = spawn(process.execPath, [join(REPO, 'dev/bench/run.mjs'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d) => { out += d; });
   const code = await new Promise((r) => p.on('exit', r)), read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } }, rows = read(join(dir, 'state/orbit-baby/bench.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -86,10 +94,10 @@ for (const name of ['opencode/some-free', 'auto']) test(`${name}: an agent that 
   assert.doesNotMatch(r.fa, /screenshot|windows|"app"|9222/); assert.match(r.fa, /^look /m); assert.match(r.fa, /^open .*127\.0\.0\.1/m); assert.match(r.fa, /screen=none/);
   assert.equal(r.rows[0].held, 'page'); assert.equal(r.rows[0].strayed, 5, JSON.stringify(r.rows[0])); assert.ok(r.runs); assert.match(r.out, /bench-runs/);
 });
-test('benchmark fastagent starts without personal settings and OpenCode can still find its profile', async (t) => {
+test('benchmark fastagent and OpenCode start without personal settings, and OpenCode can still find its sign-in', async (t) => {
   const r = await bench(t, ['opencode/some-free', '--tasks', 'read', '--limit', '20']);
   assert.equal(r.rows[0]?.ok, true, r.out);
-  assert.equal(r.profile.trim(), 'profile-found');
+  assert.equal(r.profile.trim(), 'auth-found\nbenchmark-config-found');
   assert.doesNotMatch(r.fa, /settings-found/);
 });
 test("a tool of the agent's own that ran ends the measuring, and nothing of it is kept", async (t) => {

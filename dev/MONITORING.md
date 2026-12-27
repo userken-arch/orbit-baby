@@ -48,7 +48,7 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - **Everybody is held to the test page, in code** (`dev/bench/hold.mjs`): no app, window or picture of the screen, no address but the test site's, no file but the task's. Tools and arguments the gate doesn't know don't reach fastagent.
   The agents have only Orbit's hands. A step with a tool of the agent's own that ran all the same ends the run, and that task isn't kept.
 - Measured are own keys, OpenCode's models, `auto`, and Claude Code. Codex and the other agents are refused: they have tools of their own that nothing here takes away. `--shell` is gone for the same reason.
-  Also refused: OpenCode with `permission`, or a server called `fastagent…`, in the person's own settings.
+  Benchmark OpenCode starts with a temporary home, an empty user config directory and the benchmark's explicit settings. Project configuration is disabled. OpenCode still uses its usual data directory for sign-in. System-managed OpenCode settings were outside the check.
 - **Results without `held: "page"`, in `bench.jsonl` and `bench-runs/`, were made before this limit** (all up to 26 December 2026, 18:00). `report.mjs` shows them apart and says so. Don't compare them with later ones. The router still ranks by them.
 - Since 27 December 2026, benchmark fastagent starts with an empty config directory and uses its default approval rules. Only fastagent gets that directory. Earlier results may count fewer questions with godmode on, which also affects timings.
 - It answers questions at once, yes only while a step on the test page is running. `strayed` counts what was refused.
@@ -96,7 +96,7 @@ Only free models, only when OpenCode's own model is free, and only those that ha
 - `node dev/models.mjs`: who answered last, the ranking, who is resting until when, and the free models that were never measured.
 - `node dev/steps.mjs`: the model or models of each turn, and after which step it changed. In the record each step has the `model` that did it; a turn with several has `models`.
 - `/api/ask`'s last event (`done`) has `answered`; `/api/health` has `answering` (both only when known).
-- `run.mjs NAME` measures that one model, without the router. `run.mjs auto` tests the router as in everyday use: each row has `models` and `switches`.
+- `run.mjs NAME` measures that one model, without the router. `run.mjs auto` starts the router from the benchmark's default free model. Each row has `models` and `switches`.
   A task that two models shared counts for neither.
 
 A new free model: `node dev/bench/run.mjs NAME`, and from its first passed task on the router can use it. OpenRouter counts each request, and a task takes 5 to 12.

@@ -9,7 +9,7 @@
 // Results are added to ~/.local/state/orbit-baby/bench.jsonl; node dev/bench/report.mjs reads them. Every word, call and result of a run is
 // kept beside it in bench-runs/ (whole.mjs).
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +26,7 @@ import { createWhole, keepWhole } from './whole.mjs';
 const args = process.argv.slice(2), flag = (n) => { const i = args.indexOf(n); return i >= 0 && !!args.splice(i, 1); }, value = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args.splice(i, 2)[1] : d; };
 if (flag('--shell')) { console.error('--shell is gone: a shell can take a picture of your screen and read your files, and nothing here can hold it to the test page. It can come back with a sandbox (rule 4 in TODO.md).'); process.exit(2); }
 const show = flag('--show'), times = Number(value('--times', 1)), limit = Number(value('--limit', 90)) * 1000, names = value('--tasks', Object.keys(TASKS).join(',')).split(',');
-const who = args.length ? args : ['opencode/deepseek-v4.1-flash-free'];
+const defaultModel = 'opencode/deepseek-v4.1-flash-free', who = args.length ? args : [defaultModel];
 for (const n of names) if (!TASKS[n]) { console.error(`No task called ${n}. There are: ${Object.keys(TASKS).join(', ')}`); process.exit(2); }
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..'), OUT = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'orbit-baby', 'bench.jsonl');
 const git = (...a) => { try { return execFileSync('git', ['-C', REPO, ...a], { encoding: 'utf8' }).trim(); } catch { return ''; } };
@@ -41,15 +41,28 @@ async function measure(name) {
   let busy = 0; const mine = isOwn(name) ? makeBrain({ ...modelFor(name, own), onWait: (s) => { busy += s * 1000; } }) : null; if (mine) name = `own:${mine.model}`;
   const auto = name === 'auto', agent = mine ? 'own' : name.includes('/') || auto ? 'opencode' : name, cant = cantHold(agent); if (cant) throw new Error(cant);
   const dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
-  // Keep personal fastagent settings (including godmode) out of the run. The agent still uses its sign-in paths.
+  // Keep personal fastagent settings (including godmode) out of the run.
   const configHome = join(dir, 'config'); mkdirSync(configHome);
-  if (agent === 'opencode') writeFileSync(join(folder, 'opencode.json'), JSON.stringify({ ...(auto ? {} : { model: name }), permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }));
+  let agentEnv;
+  if (agent === 'opencode') {
+    const profile = join(dir, 'opencode'), config = join(profile, 'opencode.json');
+    mkdirSync(profile, { mode: 0o700 });
+    writeFileSync(config, JSON.stringify({ model: auto ? defaultModel : name, permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }));
+    // Personal instructions and agent definitions are loaded outside the JSON config too.
+    // Keep the sign-in directory, but start with a fresh home and load only the benchmark's user config.
+    agentEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^OPENCODE_/i.test(key)));
+    Object.assign(agentEnv, {
+      HOME: profile, USERPROFILE: profile, XDG_CONFIG_HOME: join(profile, 'config'),
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'),
+      OPENCODE_CONFIG: config, OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+    });
+  }
   const words = `walnut-${Math.random().toString(36).slice(2)}`, file = join(folder, 'picture.txt'); writeFileSync(file, words);
   const base = await browser(dir, { show, ends, env: screen }), { got, url } = await site((u) => PAGES[u], ends); let kept = [], strayed = 0, escaped = null, leave = null;
   const hold = createHold({ site: url, files: [file], onStray: () => { strayed++; } });
   // A step with a tool of the agent's own shouldn't be possible. One refused by a question is counted there, one that failed is counted here; one that ran ends the run, and its task isn't kept.
   const record = (e) => { kept.push(e); if (e.kind || e.by === 'refused' || !ownTool(e)) return; strayed++; if (e.ok !== false || /^(exit|not finished)/.test(e.error || '')) { escaped = e.tool || 'something'; leave?.abort(); } };
-  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run'), configHome }), brain = mine ? null : createBrain({ handsOnly: true, hands: whole.hands(hold.hands(hands)), ...(auto ? { route: createRouter() } : {}), record });
+  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run'), configHome }), brain = mine ? null : createBrain({ handsOnly: true, hands: whole.hands(hold.hands(hands)), agentEnv, ...(auto ? { route: createRouter() } : {}), record });
   ends.push(() => hands.close());
   for (let time = 1; time <= times; time++) for (const n of names) {
     let asked = [], t0, r;

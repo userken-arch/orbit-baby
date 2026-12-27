@@ -1,5 +1,13 @@
 # Handoff: start here (27 December 2026)
 
+**Benchmark OpenCode starts with clean configuration.** The OpenCode child gets a temporary home, an explicit benchmark config and no inherited OpenCode config overrides. Its data directory still points to the usual sign-in. `auto` starts from the benchmark's default free model.
+
+The regression failed before the change and all 229 JS tests passed afterward in a private network namespace. OpenCode 2.5.0 passed `read` with scripted local replies and stand-ins for fastagent and the browser. The synthetic personal instruction markers stayed out of the provider requests and the mock hands answered `look`. System-managed settings, live sign-in, real models, Rust and the desktop app were outside this check.
+
+The fastagent on PATH still predates `e9954aa`. `late` waits for the new build. The real Claude Code check remains open under Measure. [TODO](TODO.md#start-here)
+
+## Earlier on 27 December 2026
+
 **The benchmark gives fastagent empty settings.** `run.mjs` sets the config directory on the fastagent child process. OpenCode's stand-in still found its config and sign-in file. With real fastagent and a scripted model in a private headless browser, `mail` posted once to the test site both times. With synthetic godmode settings, the run counted two questions before the change and three after, including fastagent's question before Send.
 
 The new regression test failed before the fix. All 228 baseline JS tests and all 229 after it passed in a private network namespace. Live sign-ins, real models, Rust and the desktop app were outside this check. Orbit still resolves to a fastagent binary built before `e9954aa`. `late` waits for the updated build, and real model comparisons still wait for the remaining containment checks. [TODO](TODO.md#start-here)

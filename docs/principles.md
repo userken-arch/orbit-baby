@@ -69,6 +69,8 @@ and that well-tested tools (it names bubblewrap on Linux) hold better than home-
 
 On 27 December 2026, a model-free probe of OpenCode 2.5.0 with the benchmark's permissions found the tested file and HTTP paths blocked while calls to mock hands still worked. It used a clean profile. The whole benchmark boundary still needs checking. [Remaining checks](../TODO.md#measure)
 
+The benchmark now starts OpenCode with a temporary home and its own config. A local scripted run verified that synthetic personal instructions stayed out of the prompts and mock hands still worked. System-managed settings were outside that check. [Handoff](../HANDOFF.md)
+
 **Rule 1.** Claude Code is told not to try another way (`DENIED` in `harness/claude.mjs`); Codex and the ACP agents only get the no. Nothing counts refusals.
 
 On 27 December 2026, the benchmark began starting fastagent with an empty config directory. A scripted `mail` run with real fastagent asked before Send even with godmode in the caller's test profile. [Handoff](../HANDOFF.md)

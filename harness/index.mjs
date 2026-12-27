@@ -104,7 +104,7 @@ export function serveHands(line, hands, { allowed }) {
 // questions, its timers and its session. One Session object owns an agent and its door. Anything
 // arriving from a session or a turn that is no longer the live one is refused, never routed on.
 // handsOnly: only for the benchmark. The agent gets no tool but Orbit's hands; so far only Claude Code's harness can do that itself.
-export function createBrain({ hands, handsOnly = false, route = null, watch = {}, god = () => false, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
+export function createBrain({ hands, handsOnly = false, agentEnv, route = null, watch = {}, god = () => false, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
   let session = null, key = '', active = null, leaving = false;   // session: { agent, key, door, dead, words, ending }
 
   // Each session has a way in of its own, closed with it: what is left of an old one can't use the hands in the next one's turn.
@@ -259,7 +259,7 @@ export function createBrain({ hands, handsOnly = false, route = null, watch = {}
     }
     if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; mine.door?.close(); throw new Error('Stopped.'); }
     try {
-      mine.agent = make(use, { ...(use === 'opencode' && route ? { route } : {}), ...(handsOnly ? { handsOnly } : {}), auto, cwd: folder, resume, log, hands: withHands,
+      mine.agent = make(use, { ...(use === 'opencode' && route ? { route } : {}), ...(handsOnly ? { handsOnly } : {}), ...(agentEnv ? { env: agentEnv } : {}), auto, cwd: folder, resume, log, hands: withHands,
         onMessage: (m) => hear(mine, m), onChange: (up) => changed(mine, up) });
     } catch (e) {                                  // the door was opened for this session only: it goes with the failure
       clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null;
