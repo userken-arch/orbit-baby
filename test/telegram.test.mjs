@@ -131,3 +131,17 @@ test('a screenshot goes to the paired chat, and only the words of it go back to 
   assert.deepEqual(asked, [['screenshot', {}]]);
   assert.equal(got[0][0], 'sendPhoto'); assert.match(got[0][1], /name="chat_id"\r\n\r\n7\r\n/); assert.match(got[0][1], /PNG!/);
 });
+
+test('an unknown tool is told the real names, and fastagent is never called', async (t) => {
+  const line = new PassThrough(), said = []; line.write = (l) => { said.push(JSON.parse(l)); return true; };
+  const asked = []; let names = ['look', 'click', 'screenshot'];
+  const hands = { connect: async () => ({ tools: names.map((name) => ({ name })) }), call: async (name, args) => { asked.push([name, args]); return { ok: true, text: '', images: [] }; } };
+  serveHands(line, hands, { allowed: () => true }); t.after(() => phoneFor(null));
+  const reply = async (id) => until(() => said.find((m) => m.id === id));
+  const call = (id) => line.emit('data', JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'nope', arguments: {} } }) + '\n');
+  call(1); let m = await reply(1); const text1 = m.result.content[0].text;
+  assert.equal(m.result.isError, true); assert.match(text1, /There is no such tool/); assert.match(text1, /look, click, screenshot/); assert.doesNotMatch(text1, /send_screenshot_to_phone/);
+  phoneFor(async () => {}); call(2); m = await reply(2); assert.match(m.result.content[0].text, /look, click, screenshot, send_screenshot_to_phone/);
+  names = ['look', 'click']; call(3); m = await reply(3); assert.doesNotMatch(m.result.content[0].text, /send_screenshot_to_phone/);
+  assert.deepEqual(asked, []);
+});

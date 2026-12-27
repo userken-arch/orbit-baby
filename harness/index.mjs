@@ -62,10 +62,11 @@ const SHOT = { name: 'send_screenshot_to_phone', description: "Take a picture of
 export function serveHands(line, hands, { allowed }) {
   const calls = new Map(); let buf = '';       // id → Set<AbortController>: ids may repeat, and every one of them is stopped
   const out = (m) => { if (line.writable) line.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'); };
+  const listed = (tools) => toPhone && tools.some((t) => t.name === 'screenshot') ? [...tools, SHOT] : tools;   // the names tools/list offers, phone tool included only then
   async function answer({ id, method, params: p = {} }) {
     if (method === 'initialize') { const c = await hands.connect(); return { protocolVersion: p.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fastagent', version: '1' }, instructions: c.instructions }; }
     if (method === 'ping') return {};
-    if (method === 'tools/list') { const { tools } = await hands.connect(); return { tools: toPhone && tools.some((t) => t.name === 'screenshot') ? [...tools, SHOT] : tools }; }
+    if (method === 'tools/list') { const { tools } = await hands.connect(); return { tools: listed(tools) }; }
     if (method !== 'tools/call') throw Object.assign(new Error('Method not found'), { code: -32601 });
     const said = (text, outcome) => ({ content: [{ type: 'text', text }], isError: true, ...(outcome ? { structuredContent: { outcome } } : {}) });
     // Only while a turn of the person's runs: nothing moves on the screen after Stop, or by itself.
@@ -80,7 +81,7 @@ export function serveHands(line, hands, { allowed }) {
         if (ctrl.signal.aborted || !allowed()) return said('Stopped.', 'cancelled');
         await toPhone(r.images[0]); return { content: [{ type: 'text', text: "Sent to the person's phone." }] };
       }
-      if (!tools.some((t) => t.name === p.name)) return said('There is no such tool.');
+      if (!tools.some((t) => t.name === p.name)) return said(`There is no such tool. Use one of these instead: ${listed(tools).map((t) => t.name).join(', ')}.`);
       const r = await hands.call(p.name, p.arguments || {}, { signal: ctrl.signal });
       return { content: [...(r.text || !r.images.length ? [{ type: 'text', text: r.text || 'Done.' }] : []), ...r.images.map((i) => ({ type: 'image', ...i }))], ...(r.ok ? {} : { isError: true }), ...(r.outcome ? { structuredContent: { outcome: r.outcome } } : {}) };
     } catch (e) { return said(ctrl.signal.aborted ? 'Stopped.' : e.message, ctrl.signal.aborted ? 'cancelled' : null); }
