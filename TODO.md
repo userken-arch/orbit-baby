@@ -4,14 +4,20 @@ What the rules in [AGENTS.md](AGENTS.md) ask for and Orbit doesn't do yet. For a
 otherwise. Look first whether it is still true. It is done when a test fails without the change and passes with it; then tick it, with the date,
 and bring `docs/principles.md` in line. Something new you find goes in here, and isn't built along the way.
 
-## Start here (Ken, 26 December 2026)
+## Start here
+
+**Fresh Sol sessions, 27 December 2026.** First check OpenCode’s `execute` without a model, under [Measure](#measure), “Held to the test page”. Record what the check establishes and what remains open. That one check cannot close the whole item.
+
+Then check which fastagent build is running before repeating `late`. Check the benchmark settings under Measure before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
+
+**Order within Build.** “One core that every brain plugs into” comes before personal memory even though it appears later. The memory experiment and Ken’s review come first. Keep the existing design and approval steps. The [body and lab proposal](docs/computer-use-research.md) is separate research for later, outside this queue.
 
 - [x] **Agents in the benchmark are held to the test page** (26 December 2026): `dev/bench/hold.mjs`, for own keys, OpenCode, `auto` and Claude Code; the others are refused. Old results are shown apart. Tried with stand-ins only; what is left stands under Measure, "Held to the test page".
-- [ ] **`late` again.** fastagent can choose from an ordinary list since `e9954aa` (26 December 2026), but the build in use is older until Ken renews it (`HANDOFF.md`, top). Its old results shouldn't count against a model; the router's ranking still counts them.
+- [ ] **`late` again.** fastagent can choose from an ordinary list since `e9954aa` (26 December 2026), but the build in use is older until Ken renews it (see 26 December in `HANDOFF.md`). Its old results shouldn't count against a model; the router's ranking still counts them.
 - [x] **First, two repairs to the benchmark** (26 December 2026): it also runs the **own key** (`run.mjs own:MODEL`), and it **keeps the whole run** for its own test pages (`bench-runs/`). Never for everyday use: rule 5.
   Tried with stand-ins only. How: [dev/MONITORING.md](dev/MONITORING.md), "The benchmark".
 - [ ] **The same with real models,** before the memory test: a few tries of `own:MODEL` with a free one, on a key made for testing and not Ken's own; and one OpenCode model, once its free limit is back. Read the kept runs: is everything there?
-- [ ] **Orbit's memory, the first test only:** as at the end of [docs/memory.md](docs/memory.md). Built and tried with a stand-in (26 December 2026, top of `HANDOFF.md`). **Still open, all with real models**, on a key made for testing:
+- [ ] **Orbit's memory, the first test only:** as at the end of [docs/memory.md](docs/memory.md). Built and tried with a stand-in (26 December 2026, see `HANDOFF.md`). **Still open, all with real models**, on a key made for testing:
   - `node dev/bench/again.mjs own:MODEL --times 3`: is the second time right, with fewer turns, and clearly faster?
   - `own:STRONG --tasks ferry --keep way.json`, then `own:WEAK --way way.json`: does the weak one pass `ferry-again` with the way, where it fails without?
   - `ferry-changed` and `ferry-extra`: does a real model go on rightly after the stop, and leave the insurance out?

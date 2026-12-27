@@ -1,4 +1,8 @@
-# Handoff: start here (26 December 2026, end of the day)
+# Handoff: start here (27 December 2026)
+
+Planning only. [Start here in TODO](TODO.md#start-here) now names the first check for a fresh Sol session. No benchmark item closed. The [computer-use lab proposal](docs/computer-use-research.md) records the pilots and what to test separately. No lab built.
+
+## 26 December 2026, end of the day
 
 **State:** branch `rules-and-memory-plan`, everything committed on this computer, nothing pushed (`origin` has only `master`). 228 JS tests pass. The Rust tests
 and the hidden desktops passed earlier that day; nothing in `app/` changed after that. The sections below are older than this one; where they differ, this one holds.
