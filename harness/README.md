@@ -55,3 +55,10 @@ Messages are the ones `chatlink.mjs` already uses, so the panel and the orb need
 8. No new npm dependency unless the harness can't be reached without one.
 
 Each file has a test in `test/` against a scripted stand-in, so the tests need no account and spend no quota.
+
+
+## Contract tests
+
+`node --test test/contract/` checks both interfaces with disposable settings and scripted tools. The panel tests cover HTTP and newline-delimited JSON for both brain paths. They can launch a compatible server executable set in `ORBIT_WIRE_SERVER`.
+
+The internal test drives the ACP harness through a test-only process. It writes one JSON object per line with `type` set to `say`, `answer`, or `stop`. A `say` carries `text`. An `answer` carries the question's `id` and a Boolean `allow`. The driver reports readiness as `up`, echoes each method's Boolean return as an `accepted` event, and emits the usual harness messages. Future implementations can provide the same test wire by setting `ORBIT_BRAIN_WIRE` to the path to a driver executable. These stdio messages are only for the contract tests. [Fixtures](../test/contract/)
