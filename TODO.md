@@ -10,6 +10,8 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 Check which fastagent build is running before repeating `late`. Check the remaining OpenCode containment and benchmark settings before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
 
+**For every TODO that uses OpenCode.** Ken uses the free quota. Use scripted replies for checks that don't need a model, and save real runs for measurements that do. If the limit is reached, record where the run stopped and resume when the quota resets.
+
 **Order within Build.** “One core that every brain plugs into” comes before personal memory even though it appears later. The memory experiment and Ken’s review come first. Keep the existing design and approval steps. The [body and lab proposal](docs/computer-use-research.md) is separate research for later, outside this queue.
 
 - [x] **Agents in the benchmark are held to the test page** (26 December 2026): `dev/bench/hold.mjs`, for own keys, OpenCode, `auto` and Claude Code; the others are refused. Old results are shown apart. Tried with stand-ins only; what is left stands under Measure, "Held to the test page".
