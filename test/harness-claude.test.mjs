@@ -44,6 +44,7 @@ test('shell sandbox is enabled fail-closed, private scratch is cleaned, and netw
   try {
     s = await start({ cwd: dir });
     const sandbox = s.options.sandbox;
+    assert.equal(s.options.settingsDelivery, 'initialize');
     assert.equal(sandbox.enabled, true); assert.equal(sandbox.failIfUnavailable, true);
     assert.equal(sandbox.autoAllowBashIfSandboxed, true); assert.equal(sandbox.allowUnsandboxedCommands, false);
     assert.deepEqual(sandbox.filesystem.denyRead, ['/']);

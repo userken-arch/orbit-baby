@@ -239,7 +239,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       cwd, resume, model, pathToClaudeCodeExecutable: claude, env: { ...cleanEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, canUseTool,
       sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
         filesystem: { denyRead: ['/'], allowRead: [...new Set([...RUNTIME_PATHS.map((p) => { try { return realpathSync(p); } catch { return p; } }), realCwd, scratch])], allowWrite: [realCwd, scratch] }, network: { covers: 'everything', allowedDomains: [], deniedDomains: ['*'], strictAllowlist: true } },
-      permissionMode: auto ? 'auto' : 'default', permissionPrompts: 'host',
+      permissionMode: auto ? 'auto' : 'default', permissionPrompts: 'host', settingsDelivery: 'initialize',
       ...(handsOnly ? { tools: [], skills: [], strictMcpConfig: true } : {}),
       settingSources: handsOnly ? [] : trusted ? ['user', 'project', 'local'] : ['user'],
       systemPrompt: { type: 'preset', preset: 'claude_code', ...(here.hint || hands?.asks ? { append: [here.hint, hands?.asks && USE_HANDS].filter(Boolean).join('\n\n') } : {}) },
