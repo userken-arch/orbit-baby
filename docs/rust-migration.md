@@ -5,15 +5,50 @@ Preparation note, 27 December 2026. No runtime change. The goal from
 is to run Orbit without Node except for the Claude SDK helper. A brain someone
 installs separately may have its own dependencies.
 
-## Where to start
+## First session after reset
 
-The TODO session owns the shared brain interface and its message tests.
-Check its [handoff](../HANDOFF.md) before starting. Record the JS commit
-that passes those tests and the outcome of the first memory experiment
-listed in [TODO](../TODO.md). The real-model experiment was still open
-when this was written. Revisit timing with Ken if that remains blocked.
+Ken is still building Orbit. Build the shared core once, directly in Rust.
+Keep JS as a runnable reference. No parallel feature work or second core in JS.
+The real-model memory experiment and Ken’s review still precede personal
+memory work. They need no quota during the port.
 
-Keep the JS implementation runnable at that commit. For each change, run
+Start a fresh Codex session in this repo with GPT-6 Luna at medium effort.
+Give it this prompt.
+
+> Read the newest handoff and docs/rust-migration.md. Do milestone 1 only.
+> Use the JS reference and existing contract tests. Work locally, one build
+> at a time. Leave other work alone. Run the checks, record any failures,
+> commit only your work locally and leave the next exact command in the handoff.
+> No real accounts, paid model calls, pushes or removal of JS.
+
+### Milestone 1 — one turn in Rust
+
+1. Check git status. Reference commit `222a69c` passed all three contract
+   cases on 27 December. Run `node --test test/contract/` first. The panel
+   cases need local loopback. Report any baseline difference.
+2. Read [the driver](../test/contract/acp-driver.mjs) and
+   [its consumer](../test/contract/brain-wire.test.mjs). Start with Rust
+   tests for idle, busy, waiting for approval and stopped. Feed fake events
+   directly. Verify a second request is rejected while busy, stale answers
+   do nothing, and a stopped turn cannot finish the next one.
+3. Implement the smallest shared state machine in a standalone `core/`
+   crate. Keep the desktop unchanged. Use a turn ID and a separate question
+   ID. Emit decisions as data so tests need no provider or subprocess.
+   Never bake the fixture replies into the core.
+4. Run `cargo test --manifest-path core/Cargo.toml -j 1` and repeat the JS
+   baseline. Stop at a tested commit. List any untested paths. Passing Rust
+   unit tests alone does not demonstrate compatibility with ACP.
+
+### Following sessions
+
+Take one checked result per session. Use Luna for isolated ports and fixtures.
+Use a stronger model for a focused review if permission handling, process
+isolation or recovery remains uncertain. Give it the failing case and diff.
+Keep logs local, inspect failure excerpts and avoid parallel agents.
+Record the commit, command, result and next step so a fresh session can
+resume without rereading the conversation.
+
+Keep the JS reference runnable. For each change, run
 the same synthetic cases against both programs in separate temporary homes.
 Use scripted providers and fake hands. Never run a real action twice to compare
 results. If a safety fix lands during the move, add its regression case to both.
@@ -22,7 +57,7 @@ results. If a safety fix lands during the move, add its regression case to both.
 
 - The [brain contract](../harness/README.md) describes calls inside JS.
   Drive each implementation through a test process with one JSON object per
-  line. Reuse the TODO session’s fixtures. Compare accepted inputs, ordered
+  line. Reuse the existing fixtures. Compare accepted inputs, ordered
   messages and final state. Map generated IDs by first appearance and check
   later references. Ignore elapsed time but check timeouts with a fake clock.
 - The [desktop](../app/src/answers.rs) starts Node and [the server](../server.mjs),
@@ -32,13 +67,12 @@ results. If a safety fix lands during the move, add its regression case to both.
 
 ## Suggested order
 
-1. Start with a Rust test process for one scripted turn. Accept one message,
-   reject a second while busy, emit progress and exactly one reply. Then
-   stop mid-turn and simulate a provider crash. Check that late events cannot
-   finish the next turn. Keep this off the live desktop.
-2. Move turn ownership, question queues, the watchdog and session recovery.
-   Test refusal, silence, stale and repeated answers, and restart with a
-   pending action. No pending action may replay. Keep saved files compatible.
+1. Complete the state machine above.
+2. Add a Rust JSON-lines driver and connect the scripted ACP peer used by
+   the JS driver. Run the existing test with
+   `ORBIT_BRAIN_WIRE=/absolute/path/to/driver node --test test/contract/brain-wire.test.mjs`.
+   Require the same assertions to pass unchanged. Then cover provider crash,
+   timeout, restart with a pending action and no replay in separate commits.
 3. Port the [guard](../guard.mjs), [hands](../hands.mjs) and
    [bridge](../harness/bridge.mjs) together behind fake fastagent.
    Check full review before Allow, one use per answer, one pointer owner,
@@ -50,6 +84,8 @@ results. If a safety fix lands during the move, add its regression case to both.
    separately, especially the current ACP sandbox gap.
 5. Replace the JS server, including settings, routing, web clients and
    optional Telegram support. Check every route against the JS baseline.
+   Run the panel cases with
+   `ORBIT_WIRE_SERVER=/absolute/path/to/server node --test test/contract/panel-wire.test.mjs`.
    Run the Rust executable in server mode as the desktop’s child so startup
    and crash recovery can stay independent.
 
