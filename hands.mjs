@@ -17,9 +17,11 @@ const FOR_CLAUDE = new Set(['reply', 'wait_for_person']);      // tools for a se
 const ABOUT_PANEL = /\s*The person can also type to you in Orbit Baby's panel[^]*$/;
 export const runFolder = (env = process.env, platform = process.platform) => (platform !== 'win32' && env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, 'orbit-baby-hands') : null);
 
-export function createHands({ cdpBase, dir = runFolder(), command = findFastagent, linkMs = 2000, askMs = 180_000, god = () => false }) {
+export function createHands({ cdpBase, dir = runFolder(), command = findFastagent, linkMs = 2000, askMs = 180_000, god = () => false, configHome }) {
   let asks = !!dir; if (asks) try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { asks = false; }
-  const mcp = createMcp({ command, env: { CDP_BASE: cdpBase, FASTAGENT_CHAT: asks ? '1' : '0', FASTAGENT_FACE: '0', ORBIT_BABY_API_KEY: undefined, ...NOT_PASSED_ON, ...(asks ? { FASTAGENT_RUN: dir } : {}) } });
+  const env = { CDP_BASE: cdpBase, FASTAGENT_CHAT: asks ? '1' : '0', FASTAGENT_FACE: '0', ORBIT_BABY_API_KEY: undefined, ...NOT_PASSED_ON, ...(asks ? { FASTAGENT_RUN: dir } : {}) };
+  if (configHome) env[process.platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME'] = configHome;
+  const mcp = createMcp({ command, env });
   let link = null, question = null, tell = null;
   let running = 0;             // calls of the turn that is on; a question without one is left over from an earlier turn
   const set = (q) => { question = q; tell?.(q); };

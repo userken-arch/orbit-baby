@@ -1,5 +1,11 @@
 # Handoff: start here (27 December 2026)
 
+**The benchmark gives fastagent empty settings.** `run.mjs` sets the config directory on the fastagent child process. OpenCode's stand-in still found its config and sign-in file. With real fastagent and a scripted model in a private headless browser, `mail` posted once to the test site both times. With synthetic godmode settings, the run counted two questions before the change and three after, including fastagent's question before Send.
+
+The new regression test failed before the fix. All 228 baseline JS tests and all 229 after it passed in a private network namespace. Live sign-ins, real models, Rust and the desktop app were outside this check. Orbit still resolves to a fastagent binary built before `e9954aa`. `late` waits for the updated build, and real model comparisons still wait for the remaining containment checks. [TODO](TODO.md#start-here)
+
+## Earlier on 27 December 2026
+
 **OpenCode's model-free check is done.** OpenCode 2.5.0 ran through Orbit's ACP harness with the benchmark's permissions, a mock fastagent and scripted local replies in a private network namespace. The mock hands worked. The filesystem module and built-in file tool were unavailable, the synthetic file marker stayed out of the reply, and the denied HTTP request never reached the fixture. The equivalent V2 permission rules gave the same results.
 
 The 228 JS tests passed in a private network namespace. The first run under the default sandbox could not open loopback listeners and was stopped. The probe used no account or model quota. Fastagent, Rust, the desktop and real-model runs were outside this check. The rest of the containment item is open. The next prerequisite is to check which fastagent build is running. [TODO](TODO.md#start-here)

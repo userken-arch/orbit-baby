@@ -8,7 +8,7 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 **27 December 2026.** The model-free check of OpenCode’s `execute` is done under [Measure](#measure), “Held to the test page”. The rest of that item is still open.
 
-Check which fastagent build is running before repeating `late`. Check the remaining OpenCode containment and benchmark settings before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
+Orbit still resolves to a fastagent build from before `e9954aa`, checked 27 December 2026. `late` waits for Ken to renew that build. The benchmark settings fix is done under [Measure](#measure). Finish the remaining OpenCode containment checks before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
 
 **For every TODO that uses OpenCode.** Ken uses the free quota. Use scripted replies for checks that don't need a model, and save real runs for measurements that do. If the limit is reached, record where the run stopped and resume when the quota resets.
 
@@ -71,7 +71,7 @@ Check which fastagent build is running before repeating `late`. Check the remain
   - **Codex, Gemini, Copilot and Cursor** aren't measured. Codex has a shell that reads files without asking, and features such as `computer_use` and `apps`; each would have to be turned off and checked.
   - `--shell` can come back with the sandbox of rule 4.
   - The router still ranks by results made without the limit. Measure its models again, then let it leave the old ones out.
-- [ ] **The benchmark runs with the person's own fastagent settings.** With godmode on, nothing is asked before a send. Give `run.mjs` empty settings as in `again.mjs` (`XDG_CONFIG_HOME`), after checking that OpenCode and the others still find their sign-in; then measure again, as `asked` and the times change.
+- [x] **The benchmark gives fastagent empty settings** (27 December 2026). `run.mjs` sets the config directory on the fastagent child process so the agents keep their sign-in paths. Checked with an OpenCode stand-in and the real fastagent on `mail` in a private browser. The approval count rose from two to three with synthetic godmode settings. Real model measurements still wait on the prerequisites under [Start here](#start-here).
 - [ ] **Rule 6, the first experiment:** the list of tool names (`byName`) always, against only after a wrong name. One weak model and a strong one, both through OpenCode (Claude Code never gets that list, so Opus there would measure nothing), `--times 3`.
   Look first whether Orbit can add to an error that OpenCode writes. Ask Ken before the Opus runs: they use Ken's limit. Then: a slip that comes back in several sessions is remembered for that
   model, and the hint comes at the start until it isn't needed (rule 6).

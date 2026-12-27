@@ -71,6 +71,8 @@ On 27 December 2026, a model-free probe of OpenCode 2.5.0 with the benchmark's p
 
 **Rule 1.** Claude Code is told not to try another way (`DENIED` in `harness/claude.mjs`); Codex and the ACP agents only get the no. Nothing counts refusals.
 
+On 27 December 2026, the benchmark began starting fastagent with an empty config directory. A scripted `mail` run with real fastagent asked before Send even with godmode in the caller's test profile. [Handoff](../HANDOFF.md)
+
 **Rule 3.** A question shows the real command, but for a script only the command that starts it, not what the script holds.
 
 **Rule 4.** `cleanEnv` in `harness/claude.mjs` (also used for ACP agents) and `harness/codex.mjs` take out Orbit's own variables; every other key in the environment goes along.

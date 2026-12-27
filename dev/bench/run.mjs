@@ -41,13 +41,15 @@ async function measure(name) {
   let busy = 0; const mine = isOwn(name) ? makeBrain({ ...modelFor(name, own), onWait: (s) => { busy += s * 1000; } }) : null; if (mine) name = `own:${mine.model}`;
   const auto = name === 'auto', agent = mine ? 'own' : name.includes('/') || auto ? 'opencode' : name, cant = cantHold(agent); if (cant) throw new Error(cant);
   const dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
+  // Keep personal fastagent settings (including godmode) out of the run. The agent still uses its sign-in paths.
+  const configHome = join(dir, 'config'); mkdirSync(configHome);
   if (agent === 'opencode') writeFileSync(join(folder, 'opencode.json'), JSON.stringify({ ...(auto ? {} : { model: name }), permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }));
   const words = `walnut-${Math.random().toString(36).slice(2)}`, file = join(folder, 'picture.txt'); writeFileSync(file, words);
   const base = await browser(dir, { show, ends, env: screen }), { got, url } = await site((u) => PAGES[u], ends); let kept = [], strayed = 0, escaped = null, leave = null;
   const hold = createHold({ site: url, files: [file], onStray: () => { strayed++; } });
   // A step with a tool of the agent's own shouldn't be possible. One refused by a question is counted there, one that failed is counted here; one that ran ends the run, and its task isn't kept.
   const record = (e) => { kept.push(e); if (e.kind || e.by === 'refused' || !ownTool(e)) return; strayed++; if (e.ok !== false || /^(exit|not finished)/.test(e.error || '')) { escaped = e.tool || 'something'; leave?.abort(); } };
-  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run') }), brain = mine ? null : createBrain({ handsOnly: true, hands: whole.hands(hold.hands(hands)), ...(auto ? { route: createRouter() } : {}), record });
+  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run'), configHome }), brain = mine ? null : createBrain({ handsOnly: true, hands: whole.hands(hold.hands(hands)), ...(auto ? { route: createRouter() } : {}), record });
   ends.push(() => hands.close());
   for (let time = 1; time <= times; time++) for (const n of names) {
     let asked = [], t0, r;

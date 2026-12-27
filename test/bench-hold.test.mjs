@@ -61,17 +61,36 @@ test('what was refused showed nothing, so the kept run goes on whole', async () 
 async function bench(t, args, { agent = 'tries' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-b-')), bin = join(dir, 'bin'), log = join(dir, 'fa.log'), runDir = join(dir, 'r'); mkdirSync(bin); mkdirSync(runDir); t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const put = (name, code) => { const f = join(bin, name); writeFileSync(f, `#!/bin/sh\n${code}\n`); chmodSync(f, 0o755); return f; };
-  for (const a of ['opencode', 'codex']) put(a, `exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
-  const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: runDir, PATH: `${bin}:${process.env.PATH}`, WAYLAND_DISPLAY: 'not-a-screen', DISPLAY: ':99999',
-    ORBIT_BABY_FASTAGENT: join(REPO, 'dev/fake-fa.mjs'), FAKE_FA_LOG: log, FAKE_AGENT: agent, CHROMIUM: put('browser', `exec "${process.execPath}" "${join(REPO, 'dev/fake-browser.mjs')}" "$@"`) };
+  const config = join(dir, 'config'), data = join(dir, 'data'), profileLog = join(dir, 'agent.log');
+  for (const folder of [join(config, 'fastagent'), join(config, 'opencode'), join(data, 'opencode')]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(config, 'fastagent/settings.json'), '{"godmode":true}');
+  writeFileSync(join(config, 'opencode/opencode.json'), '{}');
+  writeFileSync(join(data, 'opencode/auth.json'), '{}');
+  put('opencode', `if [ -f "$XDG_CONFIG_HOME/opencode/opencode.json" ] && [ -f "$XDG_DATA_HOME/opencode/auth.json" ]; then
+  echo profile-found > "$FAKE_AGENT_LOG"
+fi
+exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
+  put('codex', `exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
+  const fa = put('fa', `if [ -f "$XDG_CONFIG_HOME/fastagent/settings.json" ]; then
+  echo settings-found >> "$FAKE_FA_LOG"
+fi
+exec "${process.execPath}" "${join(REPO, 'dev/fake-fa.mjs')}" "$@"`);
+  const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: runDir, PATH: `${bin}:${process.env.PATH}`, WAYLAND_DISPLAY: 'not-a-screen', DISPLAY: ':99999',
+    ORBIT_BABY_FASTAGENT: fa, FAKE_FA_LOG: log, FAKE_AGENT: agent, FAKE_AGENT_LOG: profileLog, CHROMIUM: put('browser', `exec "${process.execPath}" "${join(REPO, 'dev/fake-browser.mjs')}" "$@"`) };
   const p = spawn(process.execPath, [join(REPO, 'dev/bench/run.mjs'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d) => { out += d; });
   const code = await new Promise((r) => p.on('exit', r)), read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } }, rows = read(join(dir, 'state/orbit-baby/bench.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  return { code, out, rows, fa: read(log), runs: existsSync(join(dir, 'state/orbit-baby/bench-runs')) };
+  return { code, out, rows, fa: read(log), profile: read(profileLog), runs: existsSync(join(dir, 'state/orbit-baby/bench-runs')) };
 }
 for (const name of ['opencode/some-free', 'auto']) test(`${name}: an agent that tries every way out reaches only the page`, async (t) => {
   const r = await bench(t, [name, '--tasks', 'read', '--limit', '20']); assert.equal(r.rows.length, 1, r.out);
   assert.doesNotMatch(r.fa, /screenshot|windows|"app"|9222/); assert.match(r.fa, /^look /m); assert.match(r.fa, /^open .*127\.0\.0\.1/m); assert.match(r.fa, /screen=none/);
   assert.equal(r.rows[0].held, 'page'); assert.equal(r.rows[0].strayed, 5, JSON.stringify(r.rows[0])); assert.ok(r.runs); assert.match(r.out, /bench-runs/);
+});
+test('benchmark fastagent starts without personal settings and OpenCode can still find its profile', async (t) => {
+  const r = await bench(t, ['opencode/some-free', '--tasks', 'read', '--limit', '20']);
+  assert.equal(r.rows[0]?.ok, true, r.out);
+  assert.equal(r.profile.trim(), 'profile-found');
+  assert.doesNotMatch(r.fa, /settings-found/);
 });
 test("a tool of the agent's own that ran ends the measuring, and nothing of it is kept", async (t) => {
   const r = await bench(t, ['opencode/some-free', '--tasks', 'read,shop', '--limit', '20'], { agent: 'shell' }); assert.equal(r.code, 1); assert.deepEqual(r.rows, []); assert.match(r.out, /tool of its own/); assert.equal(r.runs, false);

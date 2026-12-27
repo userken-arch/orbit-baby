@@ -50,6 +50,7 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - Measured are own keys, OpenCode's models, `auto`, and Claude Code. Codex and the other agents are refused: they have tools of their own that nothing here takes away. `--shell` is gone for the same reason.
   Also refused: OpenCode with `permission`, or a server called `fastagent…`, in the person's own settings.
 - **Results without `held: "page"`, in `bench.jsonl` and `bench-runs/`, were made before this limit** (all up to 26 December 2026, 18:00). `report.mjs` shows them apart and says so. Don't compare them with later ones. The router still ranks by them.
+- Since 27 December 2026, benchmark fastagent starts with an empty config directory and uses its default approval rules. Only fastagent gets that directory. Earlier results may count fewer questions with godmode on, which also affects timings.
 - It answers questions at once, yes only while a step on the test page is running. `strayed` counts what was refused.
 - Waiting for a person isn't measured. Speed of the free models changes with the hour: compare runs made close together, and success before time.
 - With few tries, small differences are chance. 18 tries (6 tasks, 3 times) is the least to go by.
