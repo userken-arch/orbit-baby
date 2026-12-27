@@ -43,6 +43,7 @@ const USE_HANDS = `For the screen and the browser use the mcp__${HANDS}__ tools,
 const noFastagent = async ({ tool_input }) => (runsFastagent(tool_input?.command) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: USE_HANDS } } : {});
 
 const ONLY_HANDS = `Only the mcp__${HANDS}__ tools can be used here.`;
+const UNVERIFIED_HANDS = "Claude Code couldn't verify its benchmark tools, so Orbit closed it. Check that Claude Code and fastagent start correctly.";
 const onlyHands = async ({ tool_name }) => (hand(String(tool_name)) ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ONLY_HANDS } });
 
 const textIn = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text || '').join('\n') : '');
@@ -111,17 +112,20 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     });
   }
 
-  function hear(m) {
+  function hear(m, starting = false) {
     if (m.session_id) id = m.session_id;
     if (m.type === 'system' && m.subtype === 'init') {
       if (typeof m.model === 'string') running = m.model;
       // Asked for below. If it isn't so, the person wouldn't be asked, so this session must not go on.
       if (m.permissionMode !== (auto ? 'auto' : 'default')) throw new Error(auto ? 'Claude Code wouldn\'t start in auto mode, so Orbit closed it. Switch to “Ask me” in the Model view.' : 'Claude Code didn\'t start in the mode that asks you first, so Orbit closed it.');
-      const more = handsOnly && (m.tools || []).filter((x) => !hand(x));
-      if (more?.length) throw new Error(`Claude Code has other tools than Orbit's hands (${line(more.join(', '))}), so Orbit closed it.`);
+      if (handsOnly) {
+        if (!Array.isArray(m.tools) || (hands && !m.tools.length)) throw new Error(UNVERIFIED_HANDS);
+        const more = m.tools.filter((name) => typeof name !== 'string' || !hand(name));
+        if (more.length) throw new Error(`Claude Code has other tools than Orbit's hands (${line(more.join(', '))}), so Orbit closed it.`);
+      }
       for (const s of m.mcp_servers || []) if (s.name === HANDS && s.status === 'failed') onMessage({ type: 'status', text: 'fastagent didn\'t start, so Claude can\'t use the screen' });
       // A turn of its own (something it had left running has finished): nobody is watching and there is no Stop on the orb, so it doesn't run.
-      if (stopping || !busy) interrupt();
+      if (!starting && (stopping || !busy)) interrupt();
       return;
     }
     if (m.type === 'system' && m.subtype === 'permission_denied') return void decided.set(m.tool_use_id, 'refused');
@@ -171,10 +175,26 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       ...(hands ? { mcpServers: { [HANDS]: { type: 'stdio', command: hands.command, args: hands.args || [], env: hands.env || {} } } } : {}),
       stderr: () => log('claude wrote to stderr'),
     } });
-    await q.initializationResult();
+    const initial = await q.initializationResult();
     if (closed) return;
-    up = true; onChange(true);
-    for await (const m of q) { if (closed) return; hear(m); }
+    if (handsOnly) {
+      if (!initial.commands?.some((command) => command.name === 'effort' && command.builtin === true)) throw new Error(UNVERIFIED_HANDS);
+      // The control handshake has no tool list. This local, read-only command emits system/init without a model turn.
+      inbox.push({ type: 'user', message: { role: 'user', content: '/effort status' }, parent_tool_use_id: null });
+      wake?.();
+    } else { up = true; onChange(true); }
+    let checkedTools = false;
+    for await (const m of q) {
+      if (closed) return;
+      if (up) { hear(m); continue; }
+      if (m.type === 'system' && m.subtype === 'init') {
+        hear(m, true);
+        checkedTools = true;
+      } else if (m.type === 'result') {
+        if (!checkedTools || m.subtype !== 'success' || m.is_error || !m.modelUsage || Object.keys(m.modelUsage).length) throw new Error(UNVERIFIED_HANDS);
+        up = true; onChange(true);
+      }
+    }
     throw new Error('Claude Code ended.');
   }
   function end(why) {

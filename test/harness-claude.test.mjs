@@ -15,7 +15,10 @@ async function start(opts = {}, sdkOpts = {}) {
   const load = async () => ({ query({ prompt, options: o }) {
     options = o; (async () => { for await (const m of prompt) heard.push(m.message.content); })();
     const it = (async function* () { for (;;) { while (queue.length) { const m = queue.shift(); if (m instanceof Error) throw m; yield m; } await new Promise((r) => { give = r; }); } })();
-    return Object.assign(it, { initializationResult: async () => { if (sdkOpts.fails) throw new Error(sdkOpts.fails); return {}; }, interrupt: async () => { interrupts++; }, close: () => { shut = true; } });
+    return Object.assign(it, { initializationResult: async () => {
+      if (sdkOpts.fails) throw new Error(sdkOpts.fails);
+      return { commands: sdkOpts.commands ?? [{ name: 'effort', builtin: true }] };
+    }, interrupt: async () => { interrupts++; }, close: () => { shut = true; } });
   } });
   const h = createClaude({ cwd: tmpdir(), claude: '/bin/claude', load, onMessage: (m) => out.push(m), onChange: (u) => ups.push(u), ...opts });
   await tick();
@@ -122,8 +125,33 @@ test('hands only (the benchmark): no tool, setting or server of its own, and a s
   assert.deepEqual([o.tools, o.settingSources, o.allowedTools, o.strictMcpConfig, o.skills], [[], [], [], true, []]); assert.doesNotMatch(o.systemPrompt.append, /hyprctl/);
   const hook = async (tool_name) => { for (const h of o.hooks.PreToolUse) if (h.matcher === undefined) return (await h.hooks[0]({ tool_name, tool_input: {} })).hookSpecificOutput?.permissionDecision; };
   assert.equal(await hook('mcp__fastagent__look'), undefined); for (const n of ['Bash', 'Read', 'mcp__claude_ai_Gmail__search_threads', 'mcp__fastagent_evil__look']) assert.equal(await hook(n), 'deny', n);
+  assert.equal(s.h.say('before startup'), false);
+  assert.deepEqual(s.heard, ['/effort status']);
+  await s.push({ ...init, tools: ['mcp__fastagent__look'] });
+  assert.equal(s.h.up, false);
+  await s.push(done('Effort level: auto', { modelUsage: {} }));
+  assert.deepEqual(s.ups, [true]); assert.deepEqual(s.out, []);
   s.h.say('x'); const n = s.out.length; assert.equal((await asked(s, 'WebFetch', { url: 'https://a.b' }).r).behavior, 'deny'); assert.equal(s.out.length, n, 'nobody is asked');
   assert.equal((await asked(s, 'mcp__fastagent__click', { target: 1 }).r).behavior, 'allow'); assert.match(asked(s, 'mcp__fastagent__open', { url: 'http://a.b' }).ask.text, /^Use the screen \(open\)/);
   await s.push({ ...init, tools: ['mcp__fastagent__look'] }); assert.equal(s.h.up, true); await s.push({ ...init, tools: ['mcp__fastagent__look', 'Bash'] }); assert.equal(s.h.up, false); assert.match(s.out.at(-1).text, /Bash/);
   const t = await start({ hands, env }); assert.equal(t.options.tools, undefined); assert.deepEqual(t.options.settingSources, ['user']); assert.ok(t.options.allowedTools.length);
+});
+
+test('hands only closes an unverified session before accepting a benchmark prompt', async () => {
+  const local = done('Effort level: auto', { modelUsage: {} });
+  for (const frames of [
+    [{ ...init, tools: ['Bash'] }],
+    [init],
+    [local],
+    [{ ...init, tools: ['mcp__fastagent__look'] }, { ...local, modelUsage: { synthetic: {} } }],
+  ]) {
+    const s = await start({ handsOnly: true });
+    await s.push(...frames);
+    assert.equal(s.shut, true); assert.deepEqual(s.ups, [false]);
+    assert.equal(s.h.say('benchmark prompt'), false);
+    assert.deepEqual(s.heard, ['/effort status']);
+    assert.match(s.out.at(-1).text, /Orbit closed it/);
+  }
+  const s = await start({ handsOnly: true }, { commands: [{ name: 'effort', builtin: false }] });
+  assert.equal(s.shut, true); assert.deepEqual(s.heard, []);
 });

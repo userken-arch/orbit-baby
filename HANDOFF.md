@@ -1,5 +1,11 @@
 # Handoff: start here (27 December 2026)
 
+**Claude Code checks its tools before accepting a benchmark prompt.** The benchmark sends the local `/effort status` command, checks the tool list, and waits for the command to finish without model usage. With Claude Code 2.1.358 and Agent SDK 0.3.358, a scripted provider in a private network namespace received two requests for a normal mock `look` turn. Both listed only the mock fastagent tool. With built-in tools enabled in the control run, Orbit closed the session and the provider received zero requests.
+
+The regression failed against the previous code. All 229 baseline and 230 updated JS tests passed with private loopback. The default sandbox blocked listener tests. Live sign-in, system-managed settings, real models, fastagent, Rust and the desktop were outside this check. `late` still waits for Ken to renew the installed fastagent. [TODO](TODO.md#start-here)
+
+## Earlier on 27 December 2026
+
 **Claude Code’s benchmark setup was checked with the installed CLI.** Claude Code 2.1.358 and Agent SDK 0.3.358 ran through Orbit’s `handsOnly` harness in a private network namespace. The local scripted provider saw only the mock fastagent tool, and `look` worked. The synthetic user and project instructions stayed out of requests, and the planted hooks and extra MCP server did not run.
 
 Orbit closed the control session when it reported built-in tools. Startup validation has a follow-up before live Claude Code benchmarks. All 229 JS tests passed with private loopback. The default sandbox blocked listener tests, so that run was stopped. System-managed settings, live sign-in, real models, fastagent, Rust and the desktop app were outside this check. The installed fastagent still predates `e9954aa`, so `late` remains open. [TODO](TODO.md#start-here)
