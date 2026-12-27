@@ -1,5 +1,13 @@
 # Handoff: start here (27 December 2026)
 
+**OpenCode benchmarks check their tool setup before starting ACP.** Orbit checks the selected Linux CLI, refuses a populated system config directory, and checks OpenCode's local config diagnostic for the benchmark's source and permission rules before each fresh session. The checked CLI is OpenCode 2.5.0.
+
+With a private profile and network, the scripted provider saw only `execute` on both task requests and received `Start | about:blank` from one mock fastagent `look`. The benchmark passed `read`. With a synthetic system policy, Orbit stopped before ACP startup. The provider received zero requests and the benchmark saved zero results. The regression failed before the fix. All 232 JS tests passed with private loopback.
+
+The check uses OpenCode's startup configuration. A live session tool inventory and coverage of settings changing after startup remain open. Other versions and platforms, real sign-ins, real provider transports, Rust and the desktop app were outside the check. No model quota was used. [TODO](TODO.md#measure)
+
+## Earlier on 27 December 2026
+
 **OpenCode's system-managed settings can change the benchmark's tool list.** With OpenCode 2.5.0, the local scripted provider saw only `execute` with an empty system settings directory. With a synthetic system policy in a private mount namespace, it saw an additional built-in tool on both requests for the task. The benchmark's permissions were identical in both runs. The mock fastagent received one `look` per run, and the provider got `Start | about:blank` back both times.
 
 All 230 JS tests passed with private loopback. The probe used a mock browser, private network and profile, and no real settings, sign-ins or model quota. Only the added tool's exposure was checked. Keeping the OpenCode tool list limited under system policy and verifying that limit before live measurements are still open. [TODO](TODO.md#measure)

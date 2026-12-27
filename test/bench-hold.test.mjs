@@ -54,7 +54,7 @@ test('what was refused showed nothing, so the kept run goes on whole', async () 
 });
 
 // The whole program, with stand-ins on PATH.
-async function bench(t, args, { agent = 'tries' } = {}) {
+async function bench(t, args, { agent = 'tries', diagnostic = 'normal' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-b-')), bin = join(dir, 'bin'), log = join(dir, 'fa.log'), runDir = join(dir, 'r'); mkdirSync(bin); mkdirSync(runDir); t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const put = (name, code) => { const f = join(bin, name); writeFileSync(f, `#!/bin/sh\n${code}\n`); chmodSync(f, 0o755); return f; };
   const config = join(dir, 'config'), data = join(dir, 'data'), profileLog = join(dir, 'agent.log');
@@ -67,7 +67,26 @@ async function bench(t, args, { agent = 'tries' } = {}) {
   mkdirSync(join(dir, '.claude'));
   writeFileSync(join(dir, '.claude/CLAUDE.md'), 'Synthetic fallback instruction');
   writeFileSync(join(data, 'opencode/auth.json'), '{}');
-  put('opencode', `if [ -f "$XDG_DATA_HOME/opencode/auth.json" ]; then
+  put('opencode', `case "$*" in
+  --version) echo 'opencode v2.5.0'; exit;;
+  'debug config')
+    ${diagnostic === 'unavailable' ? 'exit 1;' : ''}
+    exec "${process.execPath}" -e '
+      const { permission } = JSON.parse(require("node:fs").readFileSync(process.env.OPENCODE_CONFIG));
+      const sources = [
+        { type: "directory", path: process.env.XDG_CONFIG_HOME + "/opencode" },
+        { type: "document", path: process.env.OPENCODE_CONFIG, info: {
+          permissions: Object.entries(permission).map(([action, effect]) => ({ action, resource: "*", effect })),
+        } },
+        { type: "directory", path: "/etc/opencode" },
+      ];
+      if (${diagnostic === 'managed'}) sources.splice(2, 0, { type: "document", path: "/etc/opencode/opencode.json", info: {
+        permissions: [{ action: "read", resource: "*", effect: "allow" }],
+      } });
+      console.log(JSON.stringify(sources));
+    ';;
+esac
+if [ -f "$XDG_DATA_HOME/opencode/auth.json" ]; then
   echo auth-found >> "$FAKE_AGENT_LOG"
 fi
 if [ -e "$XDG_CONFIG_HOME/opencode/AGENTS.md" ] || [ -e "$XDG_CONFIG_HOME/opencode/agents" ] || [ -e "$HOME/.claude/CLAUDE.md" ] || [ -n "$OPENCODE_CONFIG_DIR" ] || [ -n "$OPENCODE_CONFIG_CONTENT" ]; then
@@ -100,6 +119,17 @@ test('benchmark fastagent and OpenCode start without personal settings, and Open
   assert.equal(r.profile.trim(), 'auth-found\nbenchmark-config-found');
   assert.doesNotMatch(r.fa, /settings-found/);
 });
+for (const diagnostic of ['managed', 'unavailable']) {
+  test(`the OpenCode benchmark stops before ACP startup when the config diagnostic is ${diagnostic}`, async (t) => {
+    const r = await bench(t, ['opencode/some-free', '--tasks', 'read', '--limit', '20'], { diagnostic });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /could not verify OpenCode’s benchmark tools/);
+    assert.deepEqual(r.rows, []);
+    assert.equal(r.runs, false);
+    assert.equal(r.profile, '');
+    assert.equal(r.fa, '');
+  });
+}
 test("a tool of the agent's own that ran ends the measuring, and nothing of it is kept", async (t) => {
   const r = await bench(t, ['opencode/some-free', '--tasks', 'read,shop', '--limit', '20'], { agent: 'shell' }); assert.equal(r.code, 1); assert.deepEqual(r.rows, []); assert.match(r.out, /tool of its own/); assert.equal(r.runs, false);
 });

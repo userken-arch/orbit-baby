@@ -14,7 +14,9 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHands } from '../../hands.mjs';
-import { createBrain } from '../../harness/index.mjs';
+import { createBrain, onPath } from '../../harness/index.mjs';
+import { createAcp } from '../../harness/acp.mjs';
+import { cleanEnv } from '../../harness/claude.mjs';
 import { createRouter } from '../../harness/router.mjs';
 import { PAGES, TASKS } from './tasks.mjs';
 import { browser, site } from './place.mjs';
@@ -22,6 +24,7 @@ import { makeBrain } from '../../brain.mjs';
 import { cantHold, createHold, ownTool } from './hold.mjs';
 import { isOwn, modelFor, outOfReach, ownTurn, takeKey } from './own.mjs';
 import { createWhole, keepWhole } from './whole.mjs';
+import { permission, verifyOpencode } from './opencode.mjs';
 
 const args = process.argv.slice(2), flag = (n) => { const i = args.indexOf(n); return i >= 0 && !!args.splice(i, 1); }, value = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args.splice(i, 2)[1] : d; };
 if (flag('--shell')) { console.error('--shell is gone: a shell can take a picture of your screen and read your files, and nothing here can hold it to the test page. It can come back with a sandbox (rule 4 in TODO.md).'); process.exit(2); }
@@ -43,14 +46,15 @@ async function measure(name) {
   const dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
   // Keep personal fastagent settings (including godmode) out of the run.
   const configHome = join(dir, 'config'); mkdirSync(configHome);
-  let agentEnv;
+  let agentEnv, command;
   if (agent === 'opencode') {
     const profile = join(dir, 'opencode'), config = join(profile, 'opencode.json');
     mkdirSync(profile, { mode: 0o700 });
-    writeFileSync(config, JSON.stringify({ model: auto ? defaultModel : name, permission: { '*': 'deny', execute: 'allow', 'fastagent*': 'allow' } }));
+    command = onPath('opencode');
+    writeFileSync(config, JSON.stringify({ model: auto ? defaultModel : name, permission }));
     // Personal instructions and agent definitions are loaded outside the JSON config too.
     // Keep the sign-in directory, but start with a fresh home and load only the benchmark's user config.
-    agentEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^OPENCODE_/i.test(key)));
+    agentEnv = cleanEnv(Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^OPENCODE_/i.test(key))));
     Object.assign(agentEnv, {
       HOME: profile, USERPROFILE: profile, XDG_CONFIG_HOME: join(profile, 'config'),
       XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'),
@@ -62,8 +66,12 @@ async function measure(name) {
   const hold = createHold({ site: url, files: [file], onStray: () => { strayed++; } });
   // A step with a tool of the agent's own shouldn't be possible. One refused by a question is counted there, one that failed is counted here; one that ran ends the run, and its task isn't kept.
   const record = (e) => { kept.push(e); if (e.kind || e.by === 'refused' || !ownTool(e)) return; strayed++; if (e.ok !== false || /^(exit|not finished)/.test(e.error || '')) { escaped = e.tool || 'something'; leave?.abort(); } };
-  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run'), configHome }), brain = mine ? null : createBrain({ handsOnly: true, hands: whole.hands(hold.hands(hands)), agentEnv, ...(auto ? { route: createRouter() } : {}), record });
-  ends.push(() => hands.close());
+  const whole = createWhole(), hands = createHands({ cdpBase: base, dir: join(dir, 'run'), configHome }), brain = mine ? null : createBrain({
+    handsOnly: true, hands: whole.hands(hold.hands(hands)), agentEnv, record,
+    ...(agent === 'opencode' ? { make: (_use, options) => createAcp({ ...options, agent, command }) } : {}),
+    ...(auto ? { route: createRouter() } : {}),
+  });
+  ends.push(() => brain?.close(), () => hands.close());
   for (let time = 1; time <= times; time++) for (const n of names) {
     let asked = [], t0, r;
     // It answers for the person, at once, but only about a step on the test page; anything else is a no, and is counted.
@@ -71,6 +79,7 @@ async function measure(name) {
       const yes = hold.yes(q); if (!yes) strayed++; setImmediate(() => (mine ? hands : brain).answer(q.id, yes)); };
     // An agent that didn't start says nothing about the model (OpenCode's shared database is sometimes locked): tried again, and then left out.
     for (let go = 1; go <= 3; go++) {
+      if (agent === 'opencode') verifyOpencode(command, { cwd: folder, env: agentEnv });
       got.length = 0; kept = []; asked = []; strayed = 0; busy = 0; t0 = Date.now(); leave = new AbortController(); whole.start(TASKS[n].ask(url, file)); const started = () => kept.some((e) => e.kind === 'turn');
       if (mine) {
         r = await ownTurn({ text: TASKS[n].ask(url, file), hands, brain: whole.brain(mine), signal: AbortSignal.timeout(limit), send, hold });

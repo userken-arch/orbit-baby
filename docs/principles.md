@@ -69,7 +69,7 @@ and that well-tested tools (it names bubblewrap on Linux) hold better than home-
 
 On 27 December 2026, a model-free probe of OpenCode 2.5.0 with the benchmark's permissions found the tested file and HTTP paths blocked while calls to mock hands still worked. It used a clean profile. The whole benchmark boundary still needs checking. [Remaining checks](../TODO.md#measure)
 
-The benchmark now starts OpenCode with a temporary home and its own config. A local scripted run verified that synthetic personal instructions stayed out of the prompts and mock hands still worked. System-managed settings were outside that check. [Handoff](../HANDOFF.md)
+The benchmark starts OpenCode with a temporary home and checks the configuration sources and permissions before opening each session. On Linux with OpenCode 2.5.0, both scripted task requests offered only `execute`, and mock hands worked. With a synthetic system policy, the startup check stopped the benchmark and the provider received zero requests. OpenCode's ACP session still lacks a live tool inventory for this check. [OpenCode configuration locations](https://opencode.ai/docs/config/#locations) · [Remaining checks](../TODO.md#measure)
 
 On 27 December 2026, the installed Claude Code 2.1.358 exposed only the mock fastagent tool with the benchmark’s `handsOnly` settings in a synthetic profile. Orbit checked the tool list from the local `/effort status` command before accepting a benchmark prompt. The scripted provider received the mock `look` result in the normal run and zero requests in the control run with built-in tools enabled. [Claude Code commands](https://code.claude.com/docs/en/commands) · [Remaining checks](../TODO.md#measure)
 
