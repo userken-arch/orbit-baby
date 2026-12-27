@@ -8,14 +8,15 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 **27 December 2026.** The model-free checks of OpenCode’s `execute`, its personal configuration, and Claude Code’s startup and tool list are done under [Measure](#measure), “Held to the test page”.
 
-Orbit still resolves to a fastagent build from before `e9954aa`, checked 27 December 2026. `late` waits for Ken to renew that build. The benchmark settings fix is done under [Measure](#measure). Finish the remaining OpenCode containment checks before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
+Orbit resolves to the rebuilt fastagent release binary, and `late` passed without a model on 27 December 2026. The benchmark settings fix is done under [Measure](#measure). Finish the remaining OpenCode containment checks before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
 
 **For every TODO that uses OpenCode.** Ken uses the free quota. Use scripted replies for checks that don't need a model, and save real runs for measurements that do. If the limit is reached, record where the run stopped and resume when the quota resets.
 
 **Order within Build.** “One core that every brain plugs into” comes before personal memory even though it appears later. The memory experiment and Ken’s review come first. Keep the existing design and approval steps. The [body and lab proposal](docs/computer-use-research.md) is separate research for later, outside this queue.
 
 - [x] **Agents in the benchmark are held to the test page** (26 December 2026): `dev/bench/hold.mjs`, for own keys, OpenCode, `auto` and Claude Code; the others are refused. Old results are shown apart. Tried with stand-ins only; what is left stands under Measure, "Held to the test page".
-- [ ] **`late` again.** fastagent can choose from an ordinary list since `e9954aa` (26 December 2026), but the build in use is older until Ken renews it (see 26 December in `HANDOFF.md`). Its old results shouldn't count against a model; the router's ranking still counts them.
+- [x] **`late` through fastagent without a model** (27 December 2026). With the release build from `e9954aa`, the private test site received exactly one booking for Amina on Friday. See [HANDOFF.md](HANDOFF.md).
+- [ ] **`late` again with real models.** Rerun with the fixed fastagent once the benchmark prerequisites are met. The router's ranking still counts the old results.
 - [x] **First, two repairs to the benchmark** (26 December 2026): it also runs the **own key** (`run.mjs own:MODEL`), and it **keeps the whole run** for its own test pages (`bench-runs/`). Never for everyday use: rule 5.
   Tried with stand-ins only. How: [dev/MONITORING.md](dev/MONITORING.md), "The benchmark".
 - [ ] **The same with real models,** before the memory test: a few tries of `own:MODEL` with a free one, on a key made for testing and not Ken's own; and one OpenCode model, once its free limit is back. Read the kept runs: is everything there?

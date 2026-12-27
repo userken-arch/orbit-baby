@@ -1,5 +1,9 @@
 # Handoff: start here (27 December 2026)
 
+**`late` passed without a model on the rebuilt fastagent.** Orbit's launcher resolved to the release binary built from the checkout at `e9954aa`. Through Orbit's hands and the benchmark's test-page gate, a fresh fastagent session opened the fixture in a private headless Chromium profile, filled Amina and Friday, and showed both values before clicking Book. The site received exactly one `/book` submission with `["Amina","Friday"]`, which passed the existing task check. No running Orbit app or connected agent was found to restart. No model quota was used. Real-model reruns and the router's rankings remain open.
+
+## Earlier on 27 December 2026
+
 **Claude Code checks its tools before accepting a benchmark prompt.** The benchmark sends the local `/effort status` command, checks the tool list, and waits for the command to finish without model usage. With Claude Code 2.1.358 and Agent SDK 0.3.358, a scripted provider in a private network namespace received two requests for a normal mock `look` turn. Both listed only the mock fastagent tool. With built-in tools enabled in the control run, Orbit closed the session and the provider received zero requests.
 
 The regression failed against the previous code. All 229 baseline and 230 updated JS tests passed with private loopback. The default sandbox blocked listener tests. Live sign-in, system-managed settings, real models, fastagent, Rust and the desktop were outside this check. `late` still waits for Ken to renew the installed fastagent. [TODO](TODO.md#start-here)
