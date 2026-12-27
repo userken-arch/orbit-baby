@@ -165,6 +165,32 @@ test('the choice is kept, for a harness that is there and a folder that is', () 
   choose({ use: 'codex', folder: '~/app' }, o); assert.deepEqual(chosen(o), { use: 'codex', folder: join(home, 'app') }); const f = join(home, '.config/orbit-baby/brain.json'); assert.equal(statSync(f).mode & 0o777, 0o600); assert.match(readFileSync(f, 'utf8'), /codex/);
   choose({ use: 'key' }, o); assert.equal(chosen(o), null);
 });
+test('the production brain launch keeps runtime and selected provider settings, and blocks an unrelated key', async () => {
+  const env = { PATH: '/usr/bin', HOME: '/private/home', XDG_CONFIG_HOME: '/private/config',
+    ANTHROPIC_API_KEY: 'anthropic-test-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:18765', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    OPENAI_API_KEY: 'openai-test-key', AWS_SECRET_ACCESS_KEY: 'aws-test-secret', GOOGLE_APPLICATION_CREDENTIALS: '/private/google.json',
+    CLAUDE_CODE_USE_BEDROCK: '0', CLAUDE_CODE_USE_VERTEX: 'false', LC_CTYPE: 'C.UTF-8', LC_FAKE_KEY: 'never-pass-this', FAKE_PROVIDER_SECRET: 'never-pass-this' };
+  const s = setup({ brain: { agentEnv: env } }); const p = s.go('x'); await nap(20);
+  assert.equal(s.made[0].o.env.ANTHROPIC_API_KEY, 'anthropic-test-key');
+  assert.equal(s.made[0].o.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:18765');
+  assert.equal(s.made[0].o.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1');
+  assert.equal(s.made[0].o.env.HOME, '/private/home'); assert.equal(s.made[0].o.env.XDG_CONFIG_HOME, '/private/config');
+  assert.equal('OPENAI_API_KEY' in s.made[0].o.env, false);
+  assert.equal('AWS_SECRET_ACCESS_KEY' in s.made[0].o.env, false);
+  assert.equal('GOOGLE_APPLICATION_CREDENTIALS' in s.made[0].o.env, false);
+  assert.equal(s.made[0].o.env.LC_CTYPE, 'C.UTF-8');
+  assert.equal('LC_FAKE_KEY' in s.made[0].o.env, false);
+  assert.equal('FAKE_PROVIDER_SECRET' in s.made[0].o.env, false);
+  s.made[0].o.onMessage({ type: 'reply', text: 'ok' }); await p; await s.brain.close();
+  const opencode = setup({ brain: { agentEnv: { ...env, OPENAI_API_KEY: 'openai-test-key', OPENCODE_CONFIG: '/private/opencode.json', OPENCODE_DISABLE_PROJECT_CONFIG: '1' } } });
+  const q = opencode.brain.turn({ use: 'opencode', folder: '/w', text: 'x', send() {} }); await nap(20);
+  assert.equal(opencode.made[0].o.env.OPENAI_API_KEY, 'openai-test-key');
+  assert.equal(opencode.made[0].o.env.XDG_CONFIG_HOME, '/private/config');
+  assert.equal(opencode.made[0].o.env.OPENCODE_CONFIG, '/private/opencode.json');
+  assert.equal(opencode.made[0].o.env.OPENCODE_DISABLE_PROJECT_CONFIG, '1');
+  assert.equal('FAKE_PROVIDER_SECRET' in opencode.made[0].o.env, false);
+  opencode.made[0].o.onMessage({ type: 'reply', text: 'ok' }); await q; await opencode.brain.close();
+});
 test('Stop while the old session is still closing: over at once, and nothing new is started', async () => {
   const s = setup(); const p = s.go('a'); await nap(20); s.made[0].o.onMessage({ type: 'reply', text: 'ok' }); await p;
   s.made[0].close = () => nap(60);

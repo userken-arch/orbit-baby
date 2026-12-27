@@ -26,6 +26,56 @@ const HARNESSES = {
   codex: { name: 'Codex', find: (o) => onPath('codex', o), make: (o, command) => createCodex({ ...o, command }) },
   ...Object.fromEntries(Object.entries(AGENTS).map(([id, a]) => [id, { name: a.name, find: (o) => onPath(a.command, o), make: (o, command) => createAcp({ ...o, agent: id, command }) }])),
 };
+// A brain gets the locations and runtime settings needed to start normally, plus only
+// the provider credentials its selected CLI understands. In particular, don't let
+// unrelated application keys from Orbit's process environment cross this boundary.
+const RUNTIME_ENV = new Set([
+  'PATH', 'Path', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP',
+  'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'XDG_DATA_DIRS', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
+  'LANG', 'LANGUAGE', 'LC_ALL', 'LC_COLLATE', 'LC_CTYPE', 'LC_MESSAGES', 'LC_MONETARY',
+  'LC_NUMERIC', 'LC_TIME', 'LC_ADDRESS', 'LC_IDENTIFICATION', 'LC_MEASUREMENT', 'LC_NAME',
+  'LC_PAPER', 'LC_TELEPHONE', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP',
+  'DBUS_SESSION_BUS_ADDRESS', 'HYPRLAND_INSTANCE_SIGNATURE', 'SWAYSOCK',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
+].map((key) => WIN ? key.toUpperCase() : key));
+const AWS_ENV = ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_BEARER_TOKEN_BEDROCK'];
+const GOOGLE_CLOUD_ENV = ['GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'CLOUDSDK_CONFIG'];
+const COMMON_PROVIDER_ENV = new Set([
+  'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+  'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', ...GOOGLE_CLOUD_ENV,
+  'OPENROUTER_API_KEY', 'DEEPSEEK_API_KEY',
+  'GROQ_API_KEY', 'MISTRAL_API_KEY', 'XAI_API_KEY', 'TOGETHER_API_KEY', 'FIREWORKS_API_KEY',
+  'PERPLEXITY_API_KEY', 'COHERE_API_KEY', 'CEREBRAS_API_KEY', 'MINIMAX_API_KEY', 'MOONSHOT_API_KEY',
+  'ZHIPU_API_KEY', 'DASHSCOPE_API_KEY', 'OLLAMA_HOST', 'OLLAMA_API_KEY', ...AWS_ENV,
+  'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT', 'GH_TOKEN', 'GITHUB_TOKEN',
+  'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+]);
+const PROVIDER_ENV = {
+  claude: new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']),
+  codex: new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_HOME']),
+  opencode: new Set([...COMMON_PROVIDER_ENV, 'OPENCODE_CONFIG', 'OPENCODE_DISABLE_PROJECT_CONFIG']),
+  gemini: new Set(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA']),
+  copilot: new Set(['GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN', 'COPILOT_HOME', 'COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY']),
+  cursor: new Set(['CURSOR_API_KEY']),
+};
+function brainEnvironment(use, source) {
+  const allowed = new Set(Object.hasOwn(PROVIDER_ENV, use) ? PROVIDER_ENV[use] : []);
+  const entries = Object.entries(source);
+  const canonical = (key) => WIN ? key.toUpperCase() : key;
+  const values = new Map(entries.map(([key, value]) => [canonical(key), value]));
+  const enabled = (key) => /^(1|true|yes|on)$/i.test(String(values.get(key)));
+  if (use === 'claude' && enabled('CLAUDE_CODE_USE_BEDROCK')) for (const key of AWS_ENV) allowed.add(key);
+  if ((use === 'claude' && enabled('CLAUDE_CODE_USE_VERTEX')) ||
+      (use === 'gemini' && (enabled('GOOGLE_GENAI_USE_VERTEXAI') || enabled('GOOGLE_GENAI_USE_GCA')))) {
+    for (const key of GOOGLE_CLOUD_ENV) allowed.add(key);
+  }
+  return Object.fromEntries(entries.filter(([key]) => RUNTIME_ENV.has(canonical(key)) || allowed.has(canonical(key))));
+}
 export const nameOf = (use) => (Object.hasOwn(HARNESSES, use) ? HARNESSES[use].name : null);
 export const installed = (o) => Object.entries(HARNESSES).filter(([, h]) => h.find(o)).map(([id, h]) => ({ id, name: h.name }));
 
@@ -280,7 +330,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
     }
     if (t.state === 'stopping') { clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null; mine.dead = true; mine.door?.close(); throw new Error('Stopped.'); }
     try {
-      mine.agent = make(use, { ...(use === 'opencode' && route ? { route } : {}), ...(handsOnly ? { handsOnly } : {}), ...(agentEnv ? { env: agentEnv } : {}), auto, cwd: folder, resume, log, hands: withHands,
+      mine.agent = make(use, { ...(use === 'opencode' && route ? { route } : {}), ...(handsOnly ? { handsOnly } : {}), env: brainEnvironment(use, agentEnv || process.env), auto, cwd: folder, resume, log, hands: withHands,
         onMessage: (m) => hear(mine, m), onChange: (up) => changed(mine, up) });
     } catch (e) {                                  // the door was opened for this session only: it goes with the failure
       clearTimeout(t.startTimer); t.startTimer = null; t.startSettle = null;

@@ -1,5 +1,5 @@
 # Another agent behind the orb, chosen in the panel as a person would: a stand-in agent on a hidden desktop. Usage: brain.py ORBIT FAKE_ACP
-import json,os,shutil,subprocess,sys,threading,time
+import json,os,shlex,shutil,subprocess,sys,threading,time
 S=os.path.dirname(os.path.abspath(__file__)); APP,ACP=sys.argv[1:3]; T=S+'/brain'; ok=bad=0
 sh=lambda *a,**k: subprocess.run(a,capture_output=True,text=True,timeout=8,**k).stdout
 inst=lambda: {i['instance']:i for i in json.loads(sh('hyprctl','instances','-j'))}
@@ -29,11 +29,11 @@ try:
     kb=subprocess.Popen([S+'/fastd'],env=env,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,text=True); procs.append(kb)
     def keys(c): kb.stdin.write(c+'\n'); kb.stdin.flush(); time.sleep(.3)
     # Only this agent is installed, as far as Orbit can see.
-    open(T+'/bin/gemini','w').write(f'#!/bin/sh\nexec node {ACP} "$@"\n'); os.chmod(T+'/bin/gemini',0o755)
+    open(T+'/bin/gemini','w').write(f'#!/bin/sh\nFAKE_LOG={shlex.quote(T+"/acp.log")} exec node {shlex.quote(ACP)} "$@"\n'); os.chmod(T+'/bin/gemini',0o755)
     for p in ('node','env','sh','hyprctl'): os.symlink(shutil.which(p),f'{T}/bin/{p}')
     bus=subprocess.Popen(['dbus-daemon','--session','--nofork','--print-address'],env={**os.environ,'XDG_RUNTIME_DIR':T},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True); procs.append(bus)
     oenv={k:v for k,v in env.items() if not k.startswith('ORBIT_BABY_') and k!='XDG_CONFIG_HOME'}
-    oenv.update(PATH=T+'/bin',HOME=T+'/home',XDG_RUNTIME_DIR=T,WAYLAND_DISPLAY=os.environ['XDG_RUNTIME_DIR']+'/'+me['wl_socket'],DBUS_SESSION_BUS_ADDRESS=bus.stdout.readline().strip(),FAKE_LOG=T+'/acp.log',ORBIT_BABY_FASTAGENT=os.environ['ORBIT_BABY_FASTAGENT'])
+    oenv.update(PATH=T+'/bin',HOME=T+'/home',XDG_RUNTIME_DIR=T,WAYLAND_DISPLAY=os.environ['XDG_RUNTIME_DIR']+'/'+me['wl_socket'],DBUS_SESSION_BUS_ADDRESS=bus.stdout.readline().strip(),ORBIT_BABY_FASTAGENT=os.environ['ORBIT_BABY_FASTAGENT'])
     run=lambda *a: subprocess.run([APP,*a],env=oenv,timeout=5); log=lambda: open(T+'/acp.log').read() if os.path.exists(T+'/acp.log') else ''
     over=lambda: next((l for l in layers() if l[0]>100),None)
     def tap(r,u): q=over(); subprocess.run([S+'/vinput2','click',str(q[2]+q[0]-r),str(q[3]+q[1]-u)],env=env,timeout=5)

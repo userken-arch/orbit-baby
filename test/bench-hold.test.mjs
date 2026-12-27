@@ -58,6 +58,8 @@ async function bench(t, args, { agent = 'tries', diagnostic = 'normal' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-b-')), bin = join(dir, 'bin'), log = join(dir, 'fa.log'), runDir = join(dir, 'r'); mkdirSync(bin); mkdirSync(runDir); t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const put = (name, code) => { const f = join(bin, name); writeFileSync(f, `#!/bin/sh\n${code}\n`); chmodSync(f, 0o755); return f; };
   const config = join(dir, 'config'), data = join(dir, 'data'), profileLog = join(dir, 'agent.log');
+  const quote = (word) => "'" + word.replaceAll("'", "'\"'\"'") + "'";
+  const fake = `FAKE_AGENT=${quote(agent)} exec ${quote(process.execPath)} ${quote(join(REPO, 'dev/fake-agent.mjs'))} "$@"`;
   for (const folder of [join(config, 'fastagent'), join(config, 'opencode'), join(data, 'opencode')]) mkdirSync(folder, { recursive: true });
   writeFileSync(join(config, 'fastagent/settings.json'), '{"godmode":true}');
   writeFileSync(join(config, 'opencode/opencode.json'), '{}');
@@ -87,23 +89,23 @@ async function bench(t, args, { agent = 'tries', diagnostic = 'normal' } = {}) {
     ';;
 esac
 if [ -f "$XDG_DATA_HOME/opencode/auth.json" ]; then
-  echo auth-found >> "$FAKE_AGENT_LOG"
+  echo auth-found >> ${quote(profileLog)}
 fi
 if [ -e "$XDG_CONFIG_HOME/opencode/AGENTS.md" ] || [ -e "$XDG_CONFIG_HOME/opencode/agents" ] || [ -e "$HOME/.claude/CLAUDE.md" ] || [ -n "$OPENCODE_CONFIG_DIR" ] || [ -n "$OPENCODE_CONFIG_CONTENT" ]; then
-  echo personal-config-found >> "$FAKE_AGENT_LOG"
+  echo personal-config-found >> ${quote(profileLog)}
 fi
 if [ -f "$OPENCODE_CONFIG" ] && [ "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 ]; then
-  echo benchmark-config-found >> "$FAKE_AGENT_LOG"
+  echo benchmark-config-found >> ${quote(profileLog)}
 fi
-exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
-  put('codex', `exec "${process.execPath}" "${join(REPO, 'dev/fake-agent.mjs')}" "$@"`);
+${fake}`);
+  put('codex', fake);
   const fa = put('fa', `if [ -f "$XDG_CONFIG_HOME/fastagent/settings.json" ]; then
   echo settings-found >> "$FAKE_FA_LOG"
 fi
 exec "${process.execPath}" "${join(REPO, 'dev/fake-fa.mjs')}" "$@"`);
   const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: runDir, PATH: `${bin}:${process.env.PATH}`, WAYLAND_DISPLAY: 'not-a-screen', DISPLAY: ':99999',
     OPENCODE_CONFIG_DIR: join(config, 'opencode'), OPENCODE_CONFIG_CONTENT: '{}',
-    ORBIT_BABY_FASTAGENT: fa, FAKE_FA_LOG: log, FAKE_AGENT: agent, FAKE_AGENT_LOG: profileLog, CHROMIUM: put('browser', `exec "${process.execPath}" "${join(REPO, 'dev/fake-browser.mjs')}" "$@"`) };
+    ORBIT_BABY_FASTAGENT: fa, FAKE_FA_LOG: log, CHROMIUM: put('browser', `exec "${process.execPath}" "${join(REPO, 'dev/fake-browser.mjs')}" "$@"`) };
   const p = spawn(process.execPath, [join(REPO, 'dev/bench/run.mjs'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d) => { out += d; });
   const code = await new Promise((r) => p.on('exit', r)), read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } }, rows = read(join(dir, 'state/orbit-baby/bench.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { code, out, rows, fa: read(log), profile: read(profileLog), runs: existsSync(join(dir, 'state/orbit-baby/bench-runs')) };
