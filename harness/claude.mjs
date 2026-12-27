@@ -229,6 +229,20 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     if (sent.size) busy = true;
   }
   const trouble = (t) => (/\/login|not logged in|invalid api key|authentication/i.test(t) ? NO_LOGIN : `Claude Code couldn't finish: ${line(t || 'it didn\'t say why', 300)}`);
+  const startupTrouble = (t) => {
+    if (up || process.platform !== 'linux') return trouble(t);
+    const paths = (env.PATH || env.Path || '').split(delimiter).filter(isAbsolute);
+    const has = (name) => paths.some((path) => runs(join(path, name)));
+    const sandboxFailure = /sandbox required but unavailable/i.test(t);
+    const reportedMissing = sandboxFailure && {
+      bwrap: /(?:bwrap|bubblewrap) not installed/i.test(t),
+      socat: /socat not installed/i.test(t),
+    };
+    const missing = ['bwrap', 'socat'].filter((name) => reportedMissing?.[name] || (!has(name) && t === 'Claude Code process exited with code 1'));
+    if (!missing.length) return trouble(t);
+    const names = missing.map((name) => name === 'bwrap' ? 'bubblewrap (bwrap)' : 'socat');
+    return `Claude Code's Linux sandbox needs ${names.join(' and ')}. Install ${names.join(' and ')} with your Linux package manager, then restart Orbit.`;
+  };
 
   async function run() {
     let sdk; try { sdk = await load(); } catch (e) { log(`sdk: ${e.code || e.name}`); throw new Error(NO_SDK); }
@@ -283,7 +297,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     if (was || why) onChange(false);
     if (why && !told) onMessage({ type: 'status', text: why });
   }
-  run().catch((e) => { if (closed) return; log(`claude: ${e.name}`); end([NO_SDK, NO_CLAUDE].includes(e.message) || /Orbit closed it/.test(e.message) ? e.message : trouble(e.message)); });
+  run().catch((e) => { if (closed) return; log(`claude: ${e.name}`); end([NO_SDK, NO_CLAUDE].includes(e.message) || /Orbit closed it/.test(e.message) ? e.message : startupTrouble(e.message)); });
 
   return {
     get up() { return up; },

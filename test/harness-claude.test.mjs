@@ -1,7 +1,7 @@
 // The Claude harness against a scripted Agent SDK: no account, no quota.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asksItself, cleanEnv, createClaude, doing, question } from '../harness/claude.mjs';
@@ -55,6 +55,29 @@ test('shell sandbox is enabled fail-closed, private scratch is cleaned, and netw
     assert.deepEqual(sandbox.network, { covers: 'everything', allowedDomains: [], deniedDomains: ['*'], strictAllowlist: true });
     s.h.close(); s = null; assert.equal(existsSync(sandbox.filesystem.allowWrite[1]), false);
   } finally { s?.h.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('Linux startup names a missing socat helper when bwrap is present', { skip: process.platform !== 'linux' }, async () => {
+  const path = mkdtempSync(join(tmpdir(), 'orbit-claude-path-'));
+  try {
+    writeFileSync(join(path, 'bwrap'), 'fixture executable'); chmodSync(join(path, 'bwrap'), 0o700);
+    const s = await start({ env: { PATH: path } }, { fails: 'Claude Code process exited with code 1' });
+    assert.equal(s.h.up, false);
+    assert.match(s.out.at(-1).text, /socat/);
+    assert.match(s.out.at(-1).text, /install/i);
+    assert.match(s.out.at(-1).text, /restart Orbit/i);
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+test('Linux startup replaces the SDK sandbox fallback advice with install guidance', { skip: process.platform !== 'linux' }, async () => {
+  const path = mkdtempSync(join(tmpdir(), 'orbit-claude-path-'));
+  try {
+    writeFileSync(join(path, 'bwrap'), 'fixture executable'); chmodSync(join(path, 'bwrap'), 0o700);
+    const diagnostic = 'Claude Code returned an error result: Sandbox required but unavailable: sandbox is enabled but dependencies are missing: socat not installed · install missing tools or set sandbox.failIfUnavailable=false';
+    const s = await start({ env: { PATH: path } }, { fails: diagnostic });
+    assert.equal(s.h.up, false);
+    assert.match(s.out.at(-1).text, /socat/);
+    assert.match(s.out.at(-1).text, /restart Orbit/i);
+    assert.doesNotMatch(s.out.at(-1).text, /failIfUnavailable=false/);
+  } finally { rmSync(path, { recursive: true, force: true }); }
 });
 test('file tools work silently inside the folder; outside and symlinked paths ask first', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-claude-project-')), outsideDir = mkdtempSync(join(tmpdir(), 'orbit-claude-secret-'));

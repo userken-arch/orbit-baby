@@ -41,6 +41,8 @@ target/release/orbit setup                   # choose who answers
 
 It runs on Hyprland, Sway, KDE Plasma, and GNOME with the extension in `gnome/`. On Windows it only repeats what you type.
 
+On Linux, Claude Code's sandbox needs `bubblewrap` (`bwrap`) and `socat` on Orbit's `PATH`. On Debian or Ubuntu, install them with `sudo apt install bubblewrap socat`; on other distributions, install those package names with the system package manager. Restart Orbit after installing them.
+
 **KDE Plasma:** for a shortcut: System Settings → Keyboard → Shortcuts → Add New → Command, enter the full path of `orbit`
 followed by `toggle`, and give it a key. Checked on KWin 6.8 without the rest of Plasma; clicking and typing in other apps on KDE is not checked.
 
