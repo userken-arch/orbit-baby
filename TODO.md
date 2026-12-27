@@ -6,7 +6,7 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Start here
 
-**27 December 2026.** The model-free check of OpenCode’s `execute` and the check of its personal configuration are done under [Measure](#measure), “Held to the test page”. The real Claude Code check remains open.
+**27 December 2026.** The model-free checks of OpenCode’s `execute`, its personal configuration and the installed Claude Code are done under [Measure](#measure), “Held to the test page”. Live Claude Code runs wait for the startup validation follow-up there.
 
 Orbit still resolves to a fastagent build from before `e9954aa`, checked 27 December 2026. `late` waits for Ken to renew that build. The benchmark settings fix is done under [Measure](#measure). Finish the remaining OpenCode containment checks before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
 
@@ -67,7 +67,8 @@ Orbit still resolves to a fastagent build from before `e9954aa`, checked 27 Dece
 - [ ] **Held to the test page: what is left** (26 December 2026; how it works: [dev/MONITORING.md](dev/MONITORING.md)).
   - [x] **OpenCode's `execute`, model-free check** (27 December 2026). With OpenCode 2.5.0 and the benchmark's permissions in a clean profile, the mock hands worked. The filesystem module and built-in file tool were unavailable, and `fetch` was denied before it reached the separate HTTP fixture. The equivalent V2 rules gave the same results. This covers those paths under those settings. `Running code` still doesn't stop a run. [Handoff](HANDOFF.md)
   - [x] **OpenCode's personal configuration stays out of the benchmark** (27 December 2026). OpenCode gets a temporary home and the benchmark's explicit config. Its data path still points to its sign-in. Checked with OpenCode 2.5.0, scripted local replies and synthetic personal instruction files. System-managed settings were outside this check. [Handoff](HANDOFF.md)
-  - **Claude Code** gets no tools, settings or servers of its own (`handsOnly` in `harness/claude.mjs`). Tried only against a scripted SDK; if the real one lists another tool at the start, the session is closed. So its results are for the hands alone, not for everyday use.
+  - [x] **Claude Code, model-free check of the installed CLI** (27 December 2026). With Claude Code 2.1.358, Agent SDK 0.3.358 and `handsOnly`, a scripted local provider saw only the mock fastagent tool and its `look` result. Synthetic user and project instructions, hooks and extra MCP servers stayed out of the run. Orbit closed the control session when built-in tools were enabled for the check. System-managed settings and live sign-in were outside the test. [Handoff](HANDOFF.md)
+  - [ ] **Claude Code startup validation.** Verify the tool list before the first provider request. Check with the installed CLI and the local scripted provider before live Claude Code benchmarks.
   - **Codex, Gemini, Copilot and Cursor** aren't measured. Codex has a shell that reads files without asking, and features such as `computer_use` and `apps`; each would have to be turned off and checked.
   - `--shell` can come back with the sandbox of rule 4.
   - The router still ranks by results made without the limit. Measure its models again, then let it leave the old ones out.

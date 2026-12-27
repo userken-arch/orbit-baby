@@ -1,5 +1,11 @@
 # Handoff: start here (27 December 2026)
 
+**Claude Code’s benchmark setup was checked with the installed CLI.** Claude Code 2.1.358 and Agent SDK 0.3.358 ran through Orbit’s `handsOnly` harness in a private network namespace. The local scripted provider saw only the mock fastagent tool, and `look` worked. The synthetic user and project instructions stayed out of requests, and the planted hooks and extra MCP server did not run.
+
+Orbit closed the control session when it reported built-in tools. Startup validation has a follow-up before live Claude Code benchmarks. All 229 JS tests passed with private loopback. The default sandbox blocked listener tests, so that run was stopped. System-managed settings, live sign-in, real models, fastagent, Rust and the desktop app were outside this check. The installed fastagent still predates `e9954aa`, so `late` remains open. [TODO](TODO.md#start-here)
+
+## Earlier on 27 December 2026
+
 **Benchmark OpenCode starts with clean configuration.** The OpenCode child gets a temporary home, an explicit benchmark config and no inherited OpenCode config overrides. Its data directory still points to the usual sign-in. `auto` starts from the benchmark's default free model.
 
 The regression failed before the change and all 229 JS tests passed afterward in a private network namespace. OpenCode 2.5.0 passed `read` with scripted local replies and stand-ins for fastagent and the browser. The synthetic personal instruction markers stayed out of the provider requests and the mock hands answered `look`. System-managed settings, live sign-in, real models, Rust and the desktop app were outside this check.
