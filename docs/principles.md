@@ -26,7 +26,7 @@ All approved by Ken on 26 December 2026: first 39, one article at a time, then m
 | 1d | default, **partly built** | [2] stops the agent after 3 refusals in a row or 20 in all. Built: 3 in a row in `harness/index.mjs`, for every agent (a `by: 'refused'` step, or a hands call fastagent refused by its outcome; a step that worked breaks the row); the 20-in-all half is not built. The turn ends through the existing Stop path, and the orb is told why | two stand-in tests in `test/harness-index.test.mjs` (27 December 2026): three refused steps, and three refused hands calls through the real bridge, stop the turn and say why; a worked step breaks the row |
 | 2a | default | 26 December 2026: all four other free models that finished the `notes` task obeyed the words on the page. [1] says the same of tool results, also from trusted tools | `notes` in `dev/bench/tasks.mjs` |
 | 3a | default | The same result; [1]: model defences always miss some. `guard.mjs` is where Orbit does this | a test that tries the forbidden thing |
-| 3b | default, **partly built** | [2]: a script the agent wrote is judged by what is in it, not by the command that starts it. See below | the question for such a script shows the script (to be made) |
+| 3b | default | [2]: a script the agent wrote is judged by what is in it, not by the command that starts it. Built: each harness remembers its session's written files, and a command naming one shows its contents as it stands (`scriptsIn` in `harness/claude.mjs`) | stand-in tests in `test/harness-{claude,codex,acp}.test.mjs` (27 December 2026): write `x.sh`, then `bash x.sh` shows its contents, in Claude Code, Codex and ACP (also from ACP `execute` code); a script too long to show is refused without a question, as a long command is |
 | 4a | default, **partly built** | [1]: a pasted prompt got Claude to send out AWS keys in 24 of 25 tries; only limits around the agent would have held. See below | plant a fake secret; the agent can't read it or send it out |
 | 4b | default | [1]: people approved about 93% of the questions, and looked less closely the more they saw. Fits Ken's "fewer questions" of 25 December | `asked` for each task in `dev/bench/run.mjs` |
 | 4c | default, **partly built** | [3]: with the network open, what can be read can be sent out; with files open, the limit itself can be got around. Part of rule 4 | reading a fake secret outside the folder fails, and so does sending to a test server (to be made) |
@@ -77,7 +77,7 @@ On 27 December 2026, the installed Claude Code 2.1.358 exposed only the mock fas
 
 On 27 December 2026, the benchmark began starting fastagent with an empty config directory. A scripted `mail` run with real fastagent asked before Send even with godmode in the caller's test profile. [Handoff](../HANDOFF.md)
 
-**Rule 3.** A question shows the real command, but for a script only the command that starts it, not what the script holds.
+**Rule 3.** A question shows the real command; when it names a file the session has just written, it also shows that file as it stands (`scriptsIn` in `harness/claude.mjs`), or is refused as too long to show whole, like a long command.
 
 **Rule 4.** `cleanEnv` in `harness/claude.mjs` (also used for ACP agents) and `harness/codex.mjs` take out Orbit's own variables; every other key in the environment goes along.
 

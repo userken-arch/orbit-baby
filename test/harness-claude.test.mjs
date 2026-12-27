@@ -1,7 +1,9 @@
 // The Claude harness against a scripted Agent SDK: no account, no quota.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { asksItself, cleanEnv, createClaude, doing, question } from '../harness/claude.mjs';
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -42,6 +44,28 @@ test('allow lets the very thing through, once', async () => {
   assert.match(ask.text, /rm -rf x/); assert.equal(s.h.send({ type: 'answer', id: ask.id, allow: true }), true);
   assert.deepEqual(await r, { behavior: 'allow', updatedInput: { command: 'rm -rf x' } });
   assert.equal(s.h.send({ type: 'answer', id: ask.id, allow: true }), false); assert.deepEqual(s.out.at(-1), { type: 'ask_closed', id: ask.id });
+});
+test('a command that runs a script just written shows the script; too long is refused as too long', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-claude-')); let s;
+  try {
+    const script = 'echo marker-from-the-script\n';
+    writeFileSync(join(dir, 'x.sh'), script);
+    s = await start({ cwd: dir }); s.h.say('x');
+    const w = asked(s, 'Write', { file_path: join(dir, 'x.sh'), content: script });
+    s.h.send({ type: 'answer', id: w.ask.id, allow: true }); assert.equal((await w.r).behavior, 'allow');
+    const b = asked(s, 'Bash', { command: 'bash x.sh' });
+    assert.match(b.ask.text, /bash x\.sh/); assert.match(b.ask.text, /marker-from-the-script/, 'the script itself is in the question');
+    s.h.send({ type: 'answer', id: b.ask.id, allow: false }); assert.equal((await b.r).behavior, 'deny');
+    writeFileSync(join(dir, 'long.sh'), 'x'.repeat(9000));
+    const w2 = asked(s, 'Write', { file_path: join(dir, 'long.sh'), content: 'x'.repeat(9000) });
+    s.h.send({ type: 'answer', id: w2.ask.id, allow: true }); assert.equal((await w2.r).behavior, 'allow');
+    const asks = s.out.filter((m) => m.type === 'ask').length;
+    const b2 = asked(s, 'Bash', { command: 'bash long.sh' });
+    assert.equal((await b2.r).behavior, 'deny'); assert.match((await b2.r).message, /too long/i);
+    assert.equal(s.out.filter((m) => m.type === 'ask').length, asks, 'never put to the person');
+    assert.ok(s.out.some((m) => m.type === 'progress' && /more than can be shown whole/.test(m.text)));
+    assert.equal(question('Bash', { command: 'bash x.sh' }, { cwd: '/w', scripts: null }), null, 'a script too long to read is a question too long to show');
+  } finally { s?.h.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 test('everything but a clear yes is a no', async () => {
   for (const allow of [false, 'true', 1, undefined]) { const s = await start(); s.h.say('x'); const { r, ask } = asked(s); s.h.send({ type: 'answer', id: ask.id, allow }); assert.equal((await r).behavior, 'deny'); }

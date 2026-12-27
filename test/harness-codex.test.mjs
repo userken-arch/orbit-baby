@@ -1,7 +1,7 @@
 // harness/codex.mjs against dev/fake-codex.mjs: no account, no quota.
 import { test as one } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createCodex } from '../harness/codex.mjs';
@@ -64,6 +64,19 @@ test('files, more access and tools: the whole of it, and a yes for this once', a
   assert.deepEqual(await yes('helper', ['make']), { decision: 'accept' });
 });
 
+test('a command that runs a script just written shows the script; too long is refused without a question', async (t) => {
+  const s = await session(t);
+  writeFileSync(join(s.cwd, 'x.sh'), 'echo marker-from-the-script\n');
+  s.h.say('script'); const w = await s.ask(); assert.match(w.text, /x\.sh/);
+  s.h.send({ type: 'answer', id: w.id, allow: true });
+  const b = await s.ask(2); assert.match(b.text, /bash x\.sh/); assert.match(b.text, /marker-from-the-script/, 'the script itself is in the question');
+  s.h.send({ type: 'answer', id: b.id, allow: true }); assert.equal((await s.reply()).split('accept').length - 1, 2);
+  writeFileSync(join(s.cwd, 'long.sh'), 'x'.repeat(9000));
+  s.h.say('long script'); const w2 = await s.ask(3); s.h.send({ type: 'answer', id: w2.id, allow: true });
+  const again = await s.reply(2); assert.match(again, /"decision":"accept"/); assert.match(again, /"decision":"decline"/);
+  assert.equal(s.of('ask').length, 3, 'the long script is never put to the person');
+  assert.ok(s.of('progress').some((m) => /more than can be shown whole/.test(m.text)));
+});
 test('a question that cannot be shown is a no, and the person hears of it', async (t) => {
   const s = await session(t); let n = 0;
   for (const [scene, no] of [['stdin', '"decline"'], ['unknown files', '"decline"'], ['odd tool', '"decline"'], ['form', '"decline"'], ['words', '{"answers":{}}'], ['new kind', '{"error":-32601}']]) { s.h.say(scene); assert.ok((await s.reply(++n)).includes(no), scene); }

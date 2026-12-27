@@ -1,7 +1,7 @@
 // The ACP harness against a scripted stand-in (dev/fake-acp.mjs): no agent, no account, no quota.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,6 +80,23 @@ test('what Orbit cannot allow once, or cannot show, is a no without a question',
   assert.deepEqual(of('ask'), []);
 }));
 
+test('a command that runs a script just written shows the script; too long is refused without a question', () => withAgent({}, async ({ h, dir, of, turn }) => {
+  writeFileSync(join(dir, 'x.sh'), 'echo marker-from-the-script\n');
+  const done = turn('script');
+  const w = await until(() => of('ask')[0]); assert.match(w.text, /x\.sh/); h.send({ type: 'answer', id: w.id, allow: true });
+  const b = await until(() => of('ask')[1]); assert.match(b.text, /bash x\.sh/); assert.match(b.text, /marker-from-the-script/, 'the script itself is in the question');
+  h.send({ type: 'answer', id: b.id, allow: true }); assert.equal(await done, 'once once');
+  writeFileSync(join(dir, 'long.sh'), 'x'.repeat(9000));
+  const long = turn('longscript');
+  const w2 = await until(() => of('ask')[2]); h.send({ type: 'answer', id: w2.id, allow: true });
+  assert.equal(await long, 'once reject');
+  assert.equal(of('ask').length, 3, 'the long script is never put to the person');
+  assert.ok(of('progress').some((m) => /too long to show you whole/.test(m.text)));
+  const coded = turn('scriptcode');
+  const w3 = await until(() => of('ask')[3]); h.send({ type: 'answer', id: w3.id, allow: true });
+  const c = await until(() => of('ask')[4]); assert.match(c.text, /bash x\.sh/); assert.match(c.text, /marker-from-the-script/, 'a script run from code is shown too');
+  h.send({ type: 'answer', id: c.id, allow: true }); assert.equal(await coded, 'once once');
+}));
 test('a question the agent takes back is closed', () => withAgent({}, async ({ of, turn }) => {
   assert.equal(await turn('withdraw'), 'cancelled'); assert.equal(of('ask').length, 1); assert.deepEqual(of('ask_closed'), [{ type: 'ask_closed', id: of('ask')[0].id }]);
 }));

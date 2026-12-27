@@ -3,9 +3,9 @@
 // The SDK runs Claude Code without its terminal: here it is the `claude` the person has installed, with their login and their
 // settings. One session stays open; each say() goes into it, and canUseTool is where Claude Code asks and waits for the person.
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, relative } from 'node:path';
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { createSteps, wrong } from './steps.mjs';
 import { inParts, MAX_ASK, seen } from './words.mjs';
 import { desktop } from './desktop.mjs';
@@ -59,13 +59,32 @@ export function doing(tool, input = {}) {
 }
 // The real thing, with everything it was given.
 const outside = (p, cwd) => { if (!p || !cwd) return false; const r = relative(cwd, p); return r === '..' || /^\.\.[\\/]/.test(r) || isAbsolute(r); };
+const MAX_SCRIPT = 1_000_000;   // a named file bigger than this is too long to show whole, as a long command is
+// What a command will run, when it names a file the agent has just written (`written`): the file as it stands now, in a block for the question.
+// '' when it names none (or one that is no longer there); null when a named file is too big to read here, so the question is too long to show whole.
+export function scriptsIn(command, dir, written, cwd = dir) {
+  if (typeof command !== 'string' || !written?.size) return '';
+  const named = new Set([...written].map((p) => resolve(cwd, p))), shown = [], done = new Set();
+  for (const raw of command.split(/[\s;|&()<>]+/)) {
+    const abs = resolve(dir, raw.replace(/^['"`]+|['"`]+$/g, ''));
+    if (!raw || !named.has(abs) || done.has(abs)) continue;
+    done.add(abs);
+    let size; try { size = statSync(abs).size; } catch { continue; }
+    if (size > MAX_SCRIPT) return null;
+    let text; try { text = readFileSync(abs, 'utf8'); } catch { continue; }
+    shown.push(`In ${abs}:\n${text}`);
+  }
+  return shown.join('\n\n');
+}
 // A list when a change to a file has to be shown in parts; null: too long to be shown whole, and not a change to a file.
-export function question(tool, input = {}, { blockedPath, cwd } = {}) {
+// `scripts`: the contents of a just-written file the command names (scriptsIn), shown with it; null: such a file is too long to show whole.
+export function question(tool, input = {}, { blockedPath, cwd, scripts } = {}) {
+  if (scripts === null) return null;
   const { command, description, ...rest } = input;
   const bash = tool === 'Bash' && typeof command === 'string';
   const head = [bash ? 'Run this command?' : `Use ${hand(tool) ? `the screen (${hand(tool)})` : tool}?`,
     outside(blockedPath, cwd) && `Outside the folder it works in: ${blockedPath}`].filter(Boolean).join('\n');      // warnings first
-  const body = bash ? `${command}${Object.keys(rest).length ? `\n${JSON.stringify(rest, null, 1)}` : ''}` : JSON.stringify(input, null, 1);
+  const body = bash ? `${command}${scripts ? `\n\n${scripts}` : ''}${Object.keys(rest).length ? `\n${JSON.stringify(rest, null, 1)}` : ''}` : JSON.stringify(input, null, 1);
   const all = seen(`${head}\n${body}`);
   if (all.length <= MAX_ASK) return all;
   return WRITES.test(tool) ? inParts(seen([head, input.file_path || input.notebook_path].filter(Boolean).join('\n')), seen(body)) : null;
@@ -81,6 +100,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   let q = null, up = false, closed = false, id = resume || null, busy = false, stopping = false, held = null, timer = null;
   let running;                                      // the model it says it uses
   const uses = new Map(), decided = new Map(), steps = createSteps();      // for the activity log: each tool call, and who let it through
+  const written = new Set();        // files this session has written and had allowed: a command naming one shows it (scriptsIn)
   const asks = new Map(), inbox = []; let wake = null, shown = null;        // asks: in the order they came; the panel has room for one
 
   const reply = (text, failed = false) => { clearTimeout(timer); held = null; busy = stopping = false; onMessage({ type: 'reply', text, ...(failed ? { failed } : {}) }); };
@@ -100,13 +120,14 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     if (closed || stopping || !busy || signal?.aborted) return Promise.resolve({ behavior: 'deny', message: DENIED });   // no turn of ours is running: nothing is allowed
     if (handsOnly && !hand(tool)) return decided.set(toolUseID, 'refused'), Promise.resolve({ behavior: 'deny', message: ONLY_HANDS });
     if (hands?.asks === true && hand(tool) && asksItself(hand(tool), input)) return decided.set(toolUseID, 'rule'), Promise.resolve({ behavior: 'allow', updatedInput: input });
-    const text = question(tool, input, { blockedPath, cwd });
+    const scripts = tool === 'Bash' && typeof input.command === 'string' ? scriptsIn(input.command, cwd, written, cwd) : undefined;
+    const text = question(tool, input, { blockedPath, cwd, scripts });
     if (text === null) { decided.set(toolUseID, 'refused'); onMessage({ type: 'progress', text: `Claude asked to use ${line(hand(tool) || tool)} with more than can be shown whole, so the answer was no.` }); return Promise.resolve({ behavior: 'deny', message: TOO_LONG }); }
     let frozen = input; try { frozen = structuredClone(input); } catch { try { frozen = JSON.parse(JSON.stringify(input)); } catch {} }   // what is allowed is what was shown, even if the caller mutates its object
     return new Promise((ok) => {
       const key = randomUUID();
       const gone = () => settle(key, false);
-      asks.set(key, { text, answer: (allow, tooLong) => { signal?.removeEventListener('abort', gone); steps.answer(toolUseID); decided.set(toolUseID, allow === true ? 'you' : 'refused'); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: tooLong ? TOO_LONG : DENIED }); } });
+      asks.set(key, { text, answer: (allow, tooLong) => { signal?.removeEventListener('abort', gone); steps.answer(toolUseID); decided.set(toolUseID, allow === true ? 'you' : 'refused'); const file = WRITES.test(tool) && (input.file_path || input.notebook_path); if (allow === true && file) written.add(file); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: tooLong ? TOO_LONG : DENIED }); } });
       signal?.addEventListener('abort', gone, { once: true }); steps.ask(toolUseID);
       next();
     });

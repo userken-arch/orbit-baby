@@ -26,6 +26,8 @@ const SCENES = {
   stdin: () => got(command('python3', { kind: 'writeStdin', approvalId: 'a' })),
   files: () => { const id = `f${++n}`; start({ type: 'fileChange', id, status: 'inProgress', changes: [{ path: '/w/a.txt', kind: { type: 'add' }, diff: 'hello' }, { path: '/w/b.txt', kind: { type: 'delete' }, diff: '' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id })); },
   'unknown files': () => got(ask('item/fileChange/requestApproval', { itemId: 'nobody' })),
+  script: () => { const id = `f${++n}`; start({ type: 'fileChange', id, status: 'inProgress', changes: [{ path: `${process.cwd()}/x.sh`, kind: { type: 'add' }, diff: '+echo marker-from-the-script' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id }), command('bash x.sh')); },
+  'long script': () => { const id = `f${++n}`; start({ type: 'fileChange', id, status: 'inProgress', changes: [{ path: `${process.cwd()}/long.sh`, kind: { type: 'add' }, diff: '+x' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id }), command('bash long.sh')); },
   more: () => got(ask('item/permissions/requestApproval', { itemId: 'p', cwd: '/w', reason: null, permissions: { network: { enabled: true }, fileSystem: { read: null, write: ['/srv'] } } })),
   'tool look': () => got(tool('look', {})),
   'tool open': () => got(tool('open', { url: 'https://example.com' })),

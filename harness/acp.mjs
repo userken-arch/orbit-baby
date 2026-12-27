@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
-import { asksItself, cleanEnv } from './claude.mjs';
+import { asksItself, cleanEnv, scriptsIn } from './claude.mjs';
 import { command as bare, createSteps, exited, wrong } from './steps.mjs';
 import { inWords, isFree, reason } from './router.mjs';
 import { inParts, MAX_ASK, seen } from './words.mjs';
@@ -71,16 +71,18 @@ const did = (call) => { const c = commandOf(call.rawInput); return c ? `Running 
 
 const HEAD = { execute: 'run a command', edit: 'change files', delete: 'delete files', move: 'move files', read: 'read files', search: 'search', fetch: 'fetch something from the network', switch_mode: 'change the way it works' };
 // What the agent wants to do, from the tool's real input; null when it doesn't say, false when it can't be shown whole, a list when a change to files has to be shown in parts. Its own title is shown as its own words.
-export function question(call, name, cwd) {
+export function question(call, name, cwd, written) {
   const input = call.rawInput, command = commandOf(input), where = command !== null && typeof input.cwd === 'string' ? input.cwd : null;
-  const files = paths(call).filter((p) => command === null || (p !== where && p !== cwd));
   const code = command === null && typeof input?.code === 'string' && input.code ? input.code : null;          // a program is shown as it is, too
+  const scripts = (command ?? code) ? scriptsIn(command ?? code, where || cwd, written, cwd) : '';
+  if (scripts === null) return false;        // a just-written file it names is too long to show whole: as a long command
+  const files = paths(call).filter((p) => command === null || (p !== where && p !== cwd));
   const more = code !== null ? Object.fromEntries(Object.entries(input).filter(([k]) => k !== 'code')) : command === null ? input : Object.fromEntries(Object.entries(input).filter(([k]) => k !== keyOf(input) && (k !== 'cwd' || where === null)));
   const diffs = list(call.content).filter((c) => c.type === 'diff').map((d) => `In ${d.path}\n${d.oldText ? `- ${String(d.oldText).split('\n').join('\n- ')}\n` : ''}+ ${String(d.newText ?? '').split('\n').join('\n+ ')}`);
   if (command === null && empty(input) && !files.length && !call.title) return null;
   const tool = typeof call.name === 'string' && call.name ? ` (${line(call.name)})` : '';
   const head = seen([`Let ${name} ${HEAD[call.kind] || 'use a tool'}${tool}?`, where && where !== cwd && `In the folder ${where}`, files.join('\n')].filter(Boolean).join('\n\n'));      // warnings and every file first
-  const body = seen([command ?? code, diffs.join('\n\n'), !empty(more) && `With: ${typeof more === 'string' ? more : JSON.stringify(more, null, 1)}`,
+  const body = seen([command ?? code, scripts || undefined, diffs.join('\n\n'), !empty(more) && `With: ${typeof more === 'string' ? more : JSON.stringify(more, null, 1)}`,
     call.title && call.title !== command && call.title !== call.name && `${name} calls it: ${call.title}`].filter(Boolean).join('\n\n'));
   const all = [head, body].filter(Boolean).join('\n\n');
   if (all.length <= MAX_ASK) return all;
@@ -105,6 +107,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   // The person's own instructions for the agent may send it to the shell for this, where no question reaches Orbit. Said once, before their first words.
   let hint = hands?.asks ? `(A note from Orbit, the program this comes through: for the screen and the browser use the ${HANDS} tools you were given, never the \`fastagent\` or \`fa\` shell command, whatever other instructions say. Only the tools' questions reach the person through Orbit. To attach a file, use fill_form with files.${known.viaCode ? byName(hands.tools) : ''})` : null;
   const waiting = new Map(), calls = new Map(), steps = createSteps(), decided = new Map();      // the last two: for the activity log
+  const written = new Set();        // files this session has changed (a diff told of one): a command naming one shows it (scriptsIn)
   let model, own, models = [], modelKey = null;      // the models it can change to, for `route` (router.mjs)
   let gone; const exited = new Promise((ok) => { gone = ok; });
 
@@ -129,7 +132,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   function asked({ id: rpc, params: p }) {
     const call = remember(p.toolCall || {}), options = list(p.options);
     const once = options.filter((o) => o.kind === 'allow_once' && typeof o.optionId === 'string'), no = options.find((o) => o.kind === 'reject_once' && typeof o.optionId === 'string')?.optionId;
-    const a = { rpc, id: `acp-${randomUUID()}`, call: call.toolCallId, yes: once[0]?.optionId, no, text: question(call, name, cwd), snap: snapOf(call) };
+    const a = { rpc, id: `acp-${randomUUID()}`, call: call.toolCallId, yes: once[0]?.optionId, no, text: question(call, name, cwd, written), snap: snapOf(call) };
     if (p.sessionId !== id || !up || !turn || turn.stopping) return outcome(a);   // a question with no live turn is a no
     // Two different "once" answers can't both be behind one Allow, and "always" is never given.
     const why = once.length !== 1 ? "Orbit can only allow one thing, once, and that wasn't among the answers it takes" : a.text === false ? "it is too long to show you whole" : !a.text ? "it didn't say what for" : null;
@@ -144,6 +147,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
   function remember(c) {
     const was = calls.get(c.toolCallId) || {}, now = { ...was };
     for (const [k, v] of Object.entries(c)) if (v != null) now[k] = v;
+    for (const d of list(now.content).filter((x) => x.type === 'diff' && typeof x.path === 'string')) written.add(d.path);
     if (typeof c.toolCallId === 'string') calls.set(c.toolCallId, now);
     return now;
   }
@@ -172,7 +176,7 @@ export function createAcp({ agent = 'opencode', cwd, hands = null, resume, onMes
       if (/^(completed|failed)$/.test(call.status)) { log1(u.toolCallId, call, ending(call)); calls.delete(u.toolCallId); return; }
       if (typeof u.toolCallId === 'string') steps.begin(u.toolCallId, call.status !== 'pending');
       // The step changed while its question was on the screen: what the person reads must be what they allow, so it is asked anew.
-      const a = asks.find((x) => x.call === u.toolCallId), text = a && question(call, name, cwd), snap = a && snapOf(call);
+      const a = asks.find((x) => x.call === u.toolCallId), text = a && question(call, name, cwd, written), snap = a && snapOf(call);
       if (a && (String(text) !== String(a.text) || snap !== a.snap)) { const again = { ...a, text, snap, id: `acp-${randomUUID()}` }; const at = asks.indexOf(a); close(a); if (text) { asks.splice(at, 0, again); next(); } else { outcome(a, a.no); next(); } }
       // Announced, but not yet with what it will do: the next update says that.
       if (call.status === 'pending' && !commandOf(call.rawInput) && !paths(call).length && empty(call.rawInput) && call.title === call.name) return;

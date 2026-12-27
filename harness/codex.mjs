@@ -12,7 +12,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { asksItself } from './claude.mjs';
+import { asksItself, scriptsIn } from './claude.mjs';
 import { createSteps, exited, wrong } from './steps.mjs';
 import { inParts, MAX_ASK, seen } from './words.mjs';
 
@@ -60,14 +60,16 @@ function trouble(e) {
 // A question of Codex's → { text, yes, no, stop }, the last three being the answers it takes; or { no } when the person can't
 // be shown what it is about. A yes is always for this once: "for the session" and "always" are never among the answers.
 // `twice`: fastagent asks about this step itself, in Orbit, so Codex's question before it would be the same one again.
-export function readAsk(method, p, item, { cwd, hands } = {}) {
+export function readAsk(method, p, item, { cwd, hands, written } = {}) {
   if (method === 'item/commandExecution/requestApproval') {
     const answers = { yes: { decision: 'accept' }, no: { decision: 'decline' }, stop: { decision: 'cancel' } }, net = p.networkApprovalContext;
     if ((p.kind ?? 'command') !== 'command') return { ...answers, text: null, why: 'to type into a running program' };      // what it would type isn't told
     if (!p.command && !net) return { ...answers, text: null, why: 'to run a command' };
+    const scripts = p.command ? scriptsIn(p.command, p.cwd || cwd, written, cwd) : '';
+    if (scripts === null) return { ...answers, text: null };        // a just-written file it names is too long to show whole: as a long command
     const where = p.cwd && p.cwd !== cwd && `In the folder ${p.cwd}`;
-    return { ...answers, text: net ? question(`Let Codex connect to ${net.host} (${net.protocol})?`, p.command && `For this command:\n${p.command}`, where, says(p.reason))
-      : question('Let Codex run this command?', p.command, where, says(p.reason)) };
+    return { ...answers, text: net ? question(`Let Codex connect to ${net.host} (${net.protocol})?`, p.command && `For this command:\n${p.command}${scripts ? `\n\n${scripts}` : ''}`, where, says(p.reason))
+      : question('Let Codex run this command?', p.command, scripts || undefined, where, says(p.reason)) };
   }
   if (method === 'item/fileChange/requestApproval') {
     const answers = { yes: { decision: 'accept' }, no: { decision: 'decline' }, stop: { decision: 'cancel' } }, changes = item?.changes || [];
@@ -114,6 +116,8 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   });
   const tell = (type, text, failed = false) => onMessage({ type, text, ...(failed ? { failed } : {}) });
   const steps = createSteps(); let model;
+  const written = new Set();        // files this session has changed: a command naming one shows it (scriptsIn)
+  const noteWritten = (changes) => { for (const c of changes || []) { if (typeof c?.path === 'string') written.add(c.path); if (typeof c?.kind?.move_path === 'string') written.add(c.kind.move_path); } };
   const reviewer = auto ? 'auto_review' : 'user', answered = new Map();        // answered: item id → who let it through, for the activity log
 
   // ---- questions
@@ -134,7 +138,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
       tell('progress', seen(`Codex asks: ${(p.questions || []).map((q) => `${q.question}${q.options?.length ? ` (${q.options.map((o) => o.label).join(' / ')})` : ''}`).join('\n')}`));
       return write({ id: rpc, result: { answers: {} } });
     }
-    let a = null; try { a = readAsk(method, p, items.get(`${p.threadId} ${p.itemId}`), { cwd, hands }); } catch { log(`codex: can't read ${method}`); }
+    let a = null; try { a = readAsk(method, p, items.get(`${p.threadId} ${p.itemId}`), { cwd, hands, written }); } catch { log(`codex: can't read ${method}`); }
     if (!a) {
       log(`codex: refused ${method}`); write({ id: rpc, error: { code: -32601, message: 'not supported by this client' } });
       return /requestApproval$/.test(method) ? tell('progress', "Codex asked for something Orbit doesn't know, so the answer was no.") : undefined;
@@ -149,7 +153,7 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   // What a question is about has changed while it was open: it is asked anew, so that the person allows what they have read.
   function again(k) {
     for (const a of asks.filter((x) => `${x.p.threadId} ${x.p.itemId}` === k)) {
-      const now = readAsk(a.method, a.p, items.get(k), { cwd, hands }), snap = snapOf(a.method, a.p, items.get(k));
+      const now = readAsk(a.method, a.p, items.get(k), { cwd, hands, written }), snap = snapOf(a.method, a.p, items.get(k));
       if (String(now?.text) === String(a.text) && snap === a.snap) continue;
       const at = asks.indexOf(a); settle(a); if (now?.text) asks.splice(at, 0, { ...a, ...now, snap, id: `codex-${randomUUID()}` }); else write({ id: a.rpc, result: a.no }); next();
     }
@@ -196,8 +200,8 @@ export function createCodex({ cwd, hands = null, resume, onMessage, onChange = (
   // ---- what Codex tells us
   function heard({ method, params: p }) {
     if (method === 'serverRequest/resolved') { const a = asks.find((x) => x.rpc === p.requestId); if (a) { settle(a); next(); } return; }
-    if (method === 'item/started' || method === 'item/completed') { const k = `${p.threadId} ${p.item.id}`; if (method === 'item/started') items.set(k, p.item); else items.delete(k); }
-    if (method === 'item/fileChange/patchUpdated') { const i = items.get(`${p.threadId} ${p.itemId}`); if (i) { i.changes = p.changes; again(`${p.threadId} ${p.itemId}`); } }
+    if (method === 'item/started' || method === 'item/completed') { const k = `${p.threadId} ${p.item.id}`; if (method === 'item/started') items.set(k, p.item); else items.delete(k); if (p.item?.type === 'fileChange') noteWritten(p.item.changes); }
+    if (method === 'item/fileChange/patchUpdated') { const i = items.get(`${p.threadId} ${p.itemId}`); if (i) { i.changes = p.changes; again(`${p.threadId} ${p.itemId}`); } noteWritten(p.changes); }
     if (method === 'item/started') again(`${p.threadId} ${p.item.id}`);
     if (method === 'mcpServer/startupStatus/updated' && p.name === HANDS && p.status === 'failed' && hands) return tell('progress', "Codex couldn't start fastagent, so it can't use your screen or browser in this session.");
     if (p?.threadId !== thread) return;                       // a helper agent's own thread: only its questions are for the person

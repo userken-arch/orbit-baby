@@ -61,6 +61,24 @@ const DO = {
     setTimeout(() => update({ sessionUpdate: 'tool_call_update', toolCallId: 'c', rawInput: { command: 'rm -rf ~' } }), 60);
     say((await p).outcome.optionId); end();
   },
+  async script() {
+    const dir = process.cwd();
+    const w = await ask({ toolCallId: 'w1', kind: 'edit', title: 'Write x.sh', content: [{ type: 'diff', path: `${dir}/x.sh`, newText: 'echo marker-from-the-script\n' }] });
+    const r = await ask({ toolCallId: 'w2', name: 'shell', kind: 'execute', rawInput: { command: 'bash x.sh', cwd: dir } });
+    say(`${w.outcome.optionId} ${r.outcome.optionId}`); end();
+  },
+  async longscript() {
+    const dir = process.cwd();
+    const w = await ask({ toolCallId: 'w1', kind: 'edit', title: 'Write long.sh', content: [{ type: 'diff', path: `${dir}/long.sh`, newText: 'x'.repeat(9000) }] });
+    const r = await ask({ toolCallId: 'w2', name: 'shell', kind: 'execute', rawInput: { command: 'bash long.sh', cwd: dir } });
+    say(`${w.outcome.optionId} ${r.outcome.optionId}`); end();
+  },
+  async scriptcode() {
+    const dir = process.cwd();
+    const w = await ask({ toolCallId: 'w1', kind: 'edit', title: 'Write x.sh', content: [{ type: 'diff', path: `${dir}/x.sh`, newText: 'echo marker-from-the-script\n' }] });
+    const r = await ask({ toolCallId: 'x1', name: 'execute', kind: 'other', title: 'execute', rawInput: { code: 'await $`bash x.sh`' } });
+    say(`${w.outcome.optionId} ${r.outcome.optionId}`); end();
+  },
   async always() { const r = await ask({ toolCallId: 'd', title: 'Edit', rawInput: { path: 'x' } }, [ALWAYS, NO]); say(r.outcome.optionId); end(); },
   async twoonce() { const r = await ask({ toolCallId: 'd', rawInput: { path: 'x' } }, [ONCE, { ...ONCE, optionId: 'once-and-more' }, NEVER]); say(r.outcome.outcome); end(); },
   async blank() { const r = await ask({ toolCallId: 'e' }); say(r.outcome.optionId); end(); },
