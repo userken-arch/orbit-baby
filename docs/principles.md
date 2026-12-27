@@ -67,6 +67,8 @@ Orbit adds no sandbox; what they have is what the person has set up. A sandbox a
 in a logged-in browser: there `guard.mjs` and Allow remain. [1] also warns that an allowed site is allowed with everything it can do, uploads included,
 and that well-tested tools (it names bubblewrap on Linux) hold better than home-made ones.
 
+On 27 December 2026, a model-free probe of OpenCode 2.5.0 with the benchmark's permissions found the tested file and HTTP paths blocked while calls to mock hands still worked. It used a clean profile. The whole benchmark boundary still needs checking. [Remaining checks](../TODO.md#measure)
+
 **Rule 1.** Claude Code is told not to try another way (`DENIED` in `harness/claude.mjs`); Codex and the ACP agents only get the no. Nothing counts refusals.
 
 **Rule 3.** A question shows the real command, but for a script only the command that starts it, not what the script holds.

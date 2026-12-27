@@ -6,9 +6,9 @@ and bring `docs/principles.md` in line. Something new you find goes in here, and
 
 ## Start here
 
-**Fresh Sol sessions, 27 December 2026.** First check OpenCode’s `execute` without a model, under [Measure](#measure), “Held to the test page”. Record what the check establishes and what remains open. That one check cannot close the whole item.
+**27 December 2026.** The model-free check of OpenCode’s `execute` is done under [Measure](#measure), “Held to the test page”. The rest of that item is still open.
 
-Then check which fastagent build is running before repeating `late`. Check the benchmark settings under Measure before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
+Check which fastagent build is running before repeating `late`. Check the remaining OpenCode containment and benchmark settings before comparing real runs. Try real models and inspect the saved runs before testing memory. If a prerequisite is missing, name it in the handoff and leave the dependent item open. An independent item can still proceed.
 
 **Order within Build.** “One core that every brain plugs into” comes before personal memory even though it appears later. The memory experiment and Ken’s review come first. Keep the existing design and approval steps. The [body and lab proposal](docs/computer-use-research.md) is separate research for later, outside this queue.
 
@@ -63,7 +63,7 @@ Then check which fastagent build is running before repeating `late`. Check the b
 ## Measure
 
 - [ ] **Held to the test page: what is left** (26 December 2026; how it works: [dev/MONITORING.md](dev/MONITORING.md)).
-  - **OpenCode's `execute`** stays allowed, since its models call the hands from there. Not checked: whether a program in it can reach files or the network without Orbit's hands. Such a program is recorded as `Running code`, and doesn't end the run. Find out without a model before the next real run.
+  - [x] **OpenCode's `execute`, model-free check** (27 December 2026). With OpenCode 2.5.0 and the benchmark's permissions in a clean profile, the mock hands worked. The filesystem module and built-in file tool were unavailable, and `fetch` was denied before it reached the separate HTTP fixture. The equivalent V2 rules gave the same results. This covers those paths under those settings. `Running code` still doesn't stop a run. [Handoff](HANDOFF.md)
   - OpenCode also reads the person's `AGENTS.md`, and settings in `agents/*.md`, which could allow a tool again; only `opencode.json(c)` and `config.json` are checked.
   - **Claude Code** gets no tools, settings or servers of its own (`handsOnly` in `harness/claude.mjs`). Tried only against a scripted SDK; if the real one lists another tool at the start, the session is closed. So its results are for the hands alone, not for everyday use.
   - **Codex, Gemini, Copilot and Cursor** aren't measured. Codex has a shell that reads files without asking, and features such as `computer_use` and `apps`; each would have to be turned off and checked.

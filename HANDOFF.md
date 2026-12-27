@@ -1,6 +1,8 @@
 # Handoff: start here (27 December 2026)
 
-Planning only. [Start here in TODO](TODO.md#start-here) now names the first check for a fresh Sol session. No benchmark item closed. The [computer-use lab proposal](docs/computer-use-research.md) records the pilots and what to test separately. No lab built.
+**OpenCode's model-free check is done.** OpenCode 2.5.0 ran through Orbit's ACP harness with the benchmark's permissions, a mock fastagent and scripted local replies in a private network namespace. The mock hands worked. The filesystem module and built-in file tool were unavailable, the synthetic file marker stayed out of the reply, and the denied HTTP request never reached the fixture. The equivalent V2 permission rules gave the same results.
+
+The 228 JS tests passed in a private network namespace. The first run under the default sandbox could not open loopback listeners and was stopped. The probe used no account or model quota. Fastagent, Rust, the desktop and real-model runs were outside this check. The rest of the containment item is open. The next prerequisite is to check which fastagent build is running. [TODO](TODO.md#start-here)
 
 ## 26 December 2026, end of the day
 
