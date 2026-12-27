@@ -1,0 +1,160 @@
+// Black-box panel contract: this client speaks only HTTP and NDJSON. The child is the real server.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtemp, mkdir, rm, writeFile, chmod } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const serverFile = fileURLToPath(new URL('../../server.mjs', import.meta.url));
+const REPO = dirname(serverFile);
+const token = 'wire-test-token';
+const posix = { skip: process.platform === 'win32' };
+
+async function startServer(t, env) {
+  const alternate = process.env.ORBIT_WIRE_SERVER;
+  const child = spawn(alternate || process.execPath, alternate ? [] : [serverFile], {
+    env: { ...env, ORBIT_BABY_INSIDE: '1', ORBIT_BABY_PORT: '0', ORBIT_ROUTER: 'off' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((resolve) => {
+    child.once('close', resolve);
+  });
+  t.after(async () => {
+    child.stdin.end();
+    await Promise.race([exited, delay(1000, null, { ref: false })]);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await exited;
+    }
+    await rm(env.HOME, { recursive: true, force: true });
+  });
+  let output = '', errors = '';
+  child.stderr.setEncoding('utf8').on('data', (s) => { errors += s; });
+  const port = await new Promise((resolvePort, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Server did not publish a port. ${errors}`)), 5000);
+    child.once('close', () => {
+      clearTimeout(timer);
+      reject(new Error(`Server exited before publishing a port. ${errors}`));
+    });
+    child.once('error', reject);
+    child.stdin.once('error', reject);
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      output += chunk;
+      const match = /^orbit-baby on http:\/\/127\.0\.0\.1:(\d+)\r?\n/m.exec(output);
+      if (match) {
+        clearTimeout(timer);
+        resolvePort(Number(match[1]));
+      }
+    });
+    child.stdin.write(`${token}\n`);
+  });
+  return `http://127.0.0.1:${port}`;
+}
+
+function fixtureEnv(dir, bin = dirname(process.execPath)) {
+  return {
+    HOME: dir, PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+    XDG_CONFIG_HOME: join(dir, 'config'), XDG_RUNTIME_DIR: join(dir, 'runtime'), TMPDIR: dir, LANG: 'C.UTF-8',
+    ORBIT_BABY_FASTAGENT: join(REPO, 'dev/fake-fa.mjs'),
+  };
+}
+
+async function ask(base, body, onEvent = () => {}) {
+  const response = await fetch(`${base}/api/ask`, { method: 'POST', signal: AbortSignal.timeout(10000), headers: { 'content-type': 'application/json', 'x-orbit-token': token }, body: JSON.stringify(body) });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^application\/x-ndjson\b/);
+  const events = [];
+  let carry = '';
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    const rows = (carry + chunk).split('\n');
+    carry = rows.pop();
+    for (const row of rows) {
+      const event = JSON.parse(row);
+      events.push(event);
+      await onEvent(event);
+    }
+  }
+  assert.equal(carry, '', 'Every NDJSON event ends with a newline');
+  return events;
+}
+
+async function allowOnce(base, id) {
+  const answer = () => fetch(`${base}/api/task/answer`, {
+    signal: AbortSignal.timeout(2000), method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-orbit-token': token },
+    body: JSON.stringify({ id, allow: true }),
+  });
+  const accepted = await answer();
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { ok: true });
+  const repeated = await answer();
+  assert.equal(repeated.status, 409);
+  assert.deepEqual(await repeated.json(), { error: 'nothing to answer' });
+}
+
+function fixtureProvider() {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let data = ''; for await (const chunk of req) data += chunk;
+    seen.push(JSON.parse(data));
+    const payload = seen.at(-1), step = payload.messages.filter((m) => m.role === 'tool').length;
+    const call = step === 0 ? { id: 'call-1', name: 'open', arguments: '{"url":"http://127.0.0.1:1/fixture"}' }
+      : { id: 'call-2', name: 'done', arguments: '{"summary":"Opened the fixture page."}' };
+    const result = { choices: [{ message: { tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } }] } }] };
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
+  });
+  return { server, seen };
+}
+
+test('own-key panel task exposes goal, question and answer over HTTP NDJSON', posix, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'orbit-panel-own-'));
+  const provider = fixtureProvider(); provider.server.listen(0, '127.0.0.1'); await once(provider.server, 'listening');
+  t.after(() => provider.server.close());
+  const baseUrl = `http://127.0.0.1:${provider.server.address().port}/v1`;
+  const base = await startServer(t, { ...fixtureEnv(dir), ORBIT_BABY_BASE_URL: baseUrl, ORBIT_BABY_API_KEY: 'local-test-key', ORBIT_BABY_MODEL: 'fixture-model' });
+  let answered = false;
+  const q = 'open http://127.0.0.1:1/fixture';
+  const events = await ask(base, { q, act: true }, async (event) => {
+    if (event.type === 'question' && event.question && !answered) {
+      await allowOnce(base, event.question.id);
+      answered = true;
+    }
+  });
+  assert.equal(events[0].type, 'handoff'); assert.equal(events[0].goal, q);
+  assert.ok(events.some((e) => e.type === 'question' && /May I open this address/.test(e.question?.text || '')));
+  assert.ok(answered);
+  assert.ok(events.some((e) => e.type === 'step'));
+  assert.deepEqual(events.slice(-2).map((e) => e.type), ['delta', 'done']);
+  assert.equal(events.at(-2).text, 'Opened the fixture page.');
+  assert.equal(events.at(-1).type, 'done'); assert.equal(events.at(-1).model, 'fixture-model');
+  assert.equal(provider.seen.length, 2);
+  assert.ok(provider.seen[0].messages.at(-1).content.includes(q));
+});
+
+test('installed-agent panel task exposes goal, question and answer over HTTP NDJSON', posix, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'orbit-panel-agent-'));
+  const bin = join(dir, 'bin'), config = join(dir, 'config', 'orbit-baby'), work = join(dir, 'work');
+  await Promise.all([mkdir(bin), mkdir(config, { recursive: true }), mkdir(work)]);
+  const opencode = join(bin, 'opencode');
+  await writeFile(opencode, `#!/usr/bin/env node\nprocess.env.FAKE_LOG=${JSON.stringify(join(dir, 'acp.log'))}; await import(${JSON.stringify(join(REPO, 'dev/fake-acp.mjs'))});\n`);
+  await chmod(opencode, 0o755);
+  await writeFile(join(config, 'brain.json'), JSON.stringify({ use: 'opencode', folder: work }));
+  const base = await startServer(t, fixtureEnv(dir, bin));
+  let answered = false;
+  const events = await ask(base, { q: 'folder please', act: true }, async (event) => {
+    if (event.type === 'question' && event.question && !answered) {
+      assert.match(event.question.text, /\bls\b/);
+      await allowOnce(base, event.question.id);
+      answered = true;
+    }
+  });
+  assert.ok(answered, 'the task must ask before the stand-in action');
+  assert.equal(events[0].type, 'handoff'); assert.equal(events[0].goal, 'folder please');
+  assert.deepEqual(events.slice(-2).map((e) => e.type), ['delta', 'done']);
+  assert.equal(events.at(-2).text, 'Done.');
+});

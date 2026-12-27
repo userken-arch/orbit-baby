@@ -1,5 +1,7 @@
 # Orbit takeover — 27 December 2026
 
+**Panel wire test for both brain paths.** (27 December 2026) The test starts the real server with isolated settings and uses HTTP and NDJSON without importing Orbit modules. For a scripted local own-key provider and an installed-agent stand-in, it verifies the goal, approval question, answer, repeated-answer refusal and terminal response. The test can launch a compatible executable through `ORBIT_WIRE_SERVER`. The full isolated JavaScript suite passed 255 tests. The internal brain contract and the refactor behind it are separate work. [Panel wire test](../test/contract/panel-wire.test.mjs)
+
 **TODO entries have scope labels.** (27 December 2026) All 65 checkboxes identify agents, own key or both. The scope pass preserved the existing checkbox states before marking the label task complete. [TODO](../TODO.md)
 
 **Orbit labels screen content from fastagent for agents.** (27 December 2026) `serveHands` attaches a short untrusted-content label to the results agents receive from the hands. The text, image bytes and outcome codes stay available. A bridge stand-in test catches the missing label in the previous implementation. A separate test with the real Claude SDK and a scripted local provider saw the fixture text alone before the change and both the label and fixture text afterward. The isolated JavaScript suite passed 253 tests. The `notes` comparison with real models remains open. [TODO](../TODO.md)

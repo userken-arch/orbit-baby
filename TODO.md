@@ -55,6 +55,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
 - [ ] [both] **Past conversations and their window**, after that. Off until turned on; everything before must work without it.
 - [ ] [both] **Telling what a model can do** ([docs/models.md](docs/models.md)): make the entry test first; the public benchmarks can wait.
 - [ ] [both] **One core that every brain plugs into** ([docs/parts.md](docs/parts.md)): the own key becomes a brain behind the messages in `harness/README.md`. Before the memory about the person is built in. First tests that speak those messages, so that they can check Rust later too.
+  - [x] [both] **Panel wire baseline** (27 December 2026). A black-box test drives the two brain paths through the same HTTP and NDJSON interface, with stand-ins. [Contract test](test/contract/panel-wire.test.mjs)
 - [ ] [own key] **Own key: what the model still needs isn't cut away.** `converse` in `brain.mjs` shortens every result but the newest to 160 characters (OpenAI-style models), so in "compare the prices on three pages" the first two are gone. To do: measure with a task that needs facts from
   several pages, then give the model a small notes place, or let code keep what it found.
   Then shorten by what matters and not by length: "Less text for small models" in [docs/parts.md](docs/parts.md).
