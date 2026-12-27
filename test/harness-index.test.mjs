@@ -65,6 +65,19 @@ test('Stop: an open question is a no, and a harness that does not hear it is clo
   const s = setup(), c = new AbortController(); const p = s.go('x', { signal: c.signal }); await nap(20); s.made[0].deaf = true; s.made[0].o.onMessage({ type: 'ask', id: '1', text: 'run?' }); c.abort();
   assert.deepEqual(await p, { undone: 'Stopped.' }); assert.deepEqual(s.made[0].sent, [{ type: 'answer', id: '1', allow: false }, { type: 'stop' }]); assert.equal(s.made[0].closed, true); await s.brain.close();
 });
+test('three refused tool calls in a row stop the turn, and the orb is told why', async () => {
+  const s = setup(); const p = s.go('x'); await nap(20); const h = s.made[0];
+  const did = (by, ok) => h.o.onMessage({ type: 'did', what: 'Using a tool', tool: 'click', by, ok, ...(ok ? {} : { error: 'no' }) });
+  const running = () => Promise.race([p, nap(30).then(() => 'running')]);
+  did('refused', false); did('refused', false); assert.equal(await running(), 'running'); assert.deepEqual(h.sent, []);
+  did('you', true);                       // a step that worked breaks the row
+  did('refused', false); did('refused', false); assert.equal(await running(), 'running'); assert.deepEqual(h.sent, []);
+  did('refused', false);                   // third in a row
+  const r = await Promise.race([p, nap(500).then(() => 'still running')]); await s.brain.close();
+  assert.notEqual(r, 'still running'); assert.match(r.undone, /3 refusals in a row/);
+  assert.deepEqual(h.sent, [{ type: 'stop' }]);
+  assert.ok(s.events.some((e) => e.type === 'step' && /3 refusals in a row/.test(e.label)), JSON.stringify(s.events));
+});
 test('Stop while it is still starting: over at once, closed, and the next one starts afresh', async () => {
   const s = setup(), c = new AbortController(), made = []; let slow = true; const brain = createBrain({ hands: s.hands, make: (use, o) => { const f = { up: false, id: null, say: () => { setTimeout(() => o.onMessage({ type: 'reply', text: 'ok' })); return true; }, send: () => false, close() { f.closed = true; } }; made.push(f); if (!slow) setTimeout(() => { f.up = true; o.onChange(true); }); return f; } });
   const go = (signal) => brain.turn({ use: 'claude', folder: '/w', text: 'x', send() {}, signal }), p = go(c.signal); await nap(20); c.abort(); assert.deepEqual(await p, { undone: 'Stopped.' }); assert.equal(made[0].closed, true);
@@ -94,6 +107,21 @@ test("the bridge: Orbit's tools, only while a turn runs, and Stop reaches a call
   const slow = ask('tools/call', { name: 'click', arguments: { hang: true } }); await nap(30); c.abort(); assert.equal((await slow).result.structuredContent.outcome, 'cancelled'); assert.equal(s.hands.aborted, true); await p;
   assert.match((await ask('tools/call', { name: 'click', arguments: {} })).result.content[0].text, /stopped this/); assert.equal(s.hands.calls.length, 2);
   const gone = new Promise((r) => m.on('exit', r)); m.stdin.end(); await gone; await s.brain.close();
+});
+test('three hands calls refused by the person stop the turn through the bridge', async () => {
+  const hands = fakeHands(); hands.call = async (name, args) => { hands.calls.push([name, args]); return { ok: false, outcome: 'person_denied', text: 'The person said no', images: [] }; };
+  const s = setup({ hands }); const p = s.go('x'); await nap(20);
+  const { command, args } = s.made[0].o.hands; const m = spawn(command, args), got = new Map(); let buf = '', n = 0;
+  m.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const r = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); got.get(r.id)?.(r); } });
+  const ask = (method, params) => new Promise((ok) => { const id = ++n; got.set(id, ok); m.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  for (let i = 0; i < 3; i++) assert.equal((await ask('tools/call', { name: 'click', arguments: {} })).result.structuredContent.outcome, 'person_denied');
+  const r = await Promise.race([p, nap(500).then(() => 'still running')]);
+  const fourth = await ask('tools/call', { name: 'click', arguments: {} });
+  const gone = new Promise((res) => m.on('exit', res)); m.stdin.end(); await gone; await s.brain.close();
+  assert.notEqual(r, 'still running'); assert.match(r.undone, /3 refusals in a row/);
+  assert.deepEqual(s.made[0].sent, [{ type: 'stop' }]);
+  assert.ok(s.events.some((e) => e.type === 'step' && /3 refusals in a row/.test(e.label)), JSON.stringify(s.events));
+  assert.equal(hands.calls.length, 3, 'no fourth call reaches the hands'); assert.equal(fourth.result.structuredContent.outcome, 'cancelled');
 });
 test('the choice is kept, for a harness that is there and a folder that is', () => {
   const home = mkdtempSync(join(tmpdir(), 'orbit-brain-')), bin = join(home, 'bin'), env = { PATH: `${bin}:.:relative` }, o = { env, home }; mkdirSync(bin); mkdirSync(join(home, 'app'));

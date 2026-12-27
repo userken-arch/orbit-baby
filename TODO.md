@@ -39,8 +39,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
   Test: a fake key in Orbit's environment isn't seen by any agent.
 - [ ] **Rule 2, page text is marked as not to be obeyed.** Orbit's own loop says so in its prompt (`SYSTEM` in `agent.mjs`). What `serveHands` in `harness/index.mjs` passes on to
   Claude Code, Codex and the ACP agents carries no such mark. Measure with the `notes` task, before and after: `--times 3`, on at least two models.
-- [ ] **Rule 1, several refusals in a row stop the turn.** Count them in `harness/index.mjs`, for every agent; 3 in a row to begin with.
-  Test: a stand-in agent that keeps asking is stopped, and the orb says why.
+- [x] **Rule 1, several refusals in a row stop the turn** (27 December 2026): counted in `harness/index.mjs` for every agent — a step told as `by: 'refused'`, or a hands call fastagent refused (its `person_denied`-family outcome in `serveHands`); a step that worked breaks the row. At 3 the turn stops through the existing Stop path and the orb is told why (a step label and the undone message). Two stand-in tests in `test/harness-index.test.mjs` failed against the old code (the turn kept running) and pass now, one per representation; no live model was run. [Handoff](HANDOFF.md)
 - [ ] **Rule 3, the question for a script the agent has just written also shows the script.** If it is too long, as for any command. Test: `bash x.sh` after writing `x.sh`.
 - [x] **Rule 9:**
   - [x] "There is no such tool." (`serveHands` in `harness/index.mjs`) lists the real names (27 December 2026): the same names `tools/list` returns, with the phone screenshot tool included only when `tools/list` includes it. A focused stand-in test in `test/telegram.test.mjs` checks the names are returned and fastagent is never called; it failed against the old wording and passes now. [Handoff](HANDOFF.md)

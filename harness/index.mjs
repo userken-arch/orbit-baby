@@ -59,7 +59,9 @@ export function choose({ use, folder = '', auto } = {}, { env = process.env, hom
 let toPhone = null;
 export const phoneFor = (send) => { toPhone = send; };
 const SHOT = { name: 'send_screenshot_to_phone', description: "Take a picture of the person's screen and send it to their phone (Telegram). Only when they ask to be sent one. With `app`, only that app's window. It takes the picture itself: call it once, and do not call `screenshot` before or after to check, because each picture can ask the person for another Allow.", inputSchema: { type: 'object', properties: { app: { type: 'string' } } } };
-export function serveHands(line, hands, { allowed }) {
+// fastagent's codes for an answer that isn't a failure of the step: the person said no, or stopped, paused or didn't answer (as `PERSON_SAID_NO` in agent.mjs).
+const PERSON_NO = new Set(['person_denied', 'person_stopped', 'person_paused', 'person_switched', 'no_answer', 'not_yours']);
+export function serveHands(line, hands, { allowed, onRefusal }) {
   const calls = new Map(); let buf = '';       // id → Set<AbortController>: ids may repeat, and every one of them is stopped
   const out = (m) => { if (line.writable) line.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'); };
   const listed = (tools) => toPhone && tools.some((t) => t.name === 'screenshot') ? [...tools, SHOT] : tools;   // the names tools/list offers, phone tool included only then
@@ -94,7 +96,7 @@ export function serveHands(line, hands, { allowed }) {
       const l = buf.slice(0, nl); buf = buf.slice(nl + 1); let m; try { m = JSON.parse(l); } catch { continue; }
       if (!m || typeof m !== 'object') continue;
       if (m.method === 'notifications/cancelled') for (const c of calls.get(m.params?.requestId) || []) c.abort();
-      else if (m.method && m.id !== undefined) answer(m).then((result) => out({ id: m.id, result }), (e) => out({ id: m.id, error: { code: e.code || -32603, message: e.message } }));
+      else if (m.method && m.id !== undefined) answer(m).then((result) => { out({ id: m.id, result }); if (result?.isError && PERSON_NO.has(result.structuredContent?.outcome)) onRefusal?.(); }, (e) => out({ id: m.id, error: { code: e.code || -32603, message: e.message } }));
     }
   });
   function stop() { for (const set of calls.values()) for (const c of set) c.abort(); }
@@ -107,13 +109,15 @@ export function serveHands(line, hands, { allowed }) {
 // arriving from a session or a turn that is no longer the live one is refused, never routed on.
 // handsOnly: only for the benchmark. The agent gets no tool but Orbit's hands; so far only Claude Code's harness can do that itself.
 export function createBrain({ hands, handsOnly = false, agentEnv, route = null, watch = {}, god = () => false, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
+  const MAX_REFUSALS = 3;   // refusals in a row, with no step that worked between them, end the turn (rule 1)
+  const REFUSAL_WHY = `Stopped after ${MAX_REFUSALS} refusals in a row, so nothing more was done. Ask again when you want to go on.`;
   let session = null, key = '', active = null, leaving = false;   // session: { agent, key, door, dead, words, ending }
 
   // Each session has a way in of its own, closed with it: what is left of an old one can't use the hands in the next one's turn.
   async function openDoor(mine) {
     const dir = WIN ? null : mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'orbit-baby-bridge-')), path = WIN ? `\\\\.\\pipe\\orbit-baby-${randomBytes(16).toString('hex')}` : join(dir, 'hands.sock');
     const lines = new Map(); let open = true, closed = false;
-    const server = net.createServer((c) => { if (!open) return c.destroy(); lines.set(c, serveHands(c, hands, { allowed: () => open && session === mine && active?.session === mine && (active.state === 'starting' || active.state === 'running') })); c.on('close', () => lines.delete(c)); });
+    const server = net.createServer((c) => { if (!open) return c.destroy(); lines.set(c, serveHands(c, hands, { allowed: () => open && session === mine && active?.session === mine && (active.state === 'starting' || active.state === 'running'), onRefusal: () => { if (active?.session === mine) noteRefusal(active); } })); c.on('close', () => lines.delete(c)); });
     const gone = () => { if (dir) rmSync(dir, { recursive: true, force: true }); }; process.once('exit', gone);
     const discard = () => { try { server.close(); } catch {} process.off('exit', gone); gone(); };
     try { await new Promise((ok, no) => server.once('error', no).listen(path, ok)); if (!WIN) chmodSync(path, 0o600); }
@@ -168,17 +172,26 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
   // The turn itself. "answered" is that it gave an answer, not that what it says is so.
   function recordTurn(t) {
     if (!t.said) return;
-    const how = t.failed ? 'failed' : t.result?.text !== undefined ? 'answered' : t.result?.undone === 'Stopped.' ? 'stopped' : 'failed';
+    const how = t.failed ? 'failed' : t.result?.text !== undefined ? 'answered' : t.result?.undone === 'Stopped.' || t.stopWhy ? 'stopped' : 'failed';
     try { record({ kind: 'turn', ...about(t), what: how, steps: t.done.length, troubles: t.troubles, ...(t.models.size > 1 ? { models: [...t.models].join(', ') } : {}), bad: t.done.filter((e) => e.ok === false).length, ms: Date.now() - t.said, ...(t.failed ? { error: wrong(t.failed) } : {}) }); } catch {}
   }
   // ---- a turn settling, and Stop
+  const undoneText = (t) => t.stopWhy || 'Stopped.';
+  // A refused tool call: a step the harness tells as `by: 'refused'`, or a hands call fastagent refused (its outcome, in serveHands).
+  // Only a step that worked breaks the row: a refused hands call is told as a failed step by 'you' or 'rule', so a failure alone must not reset it.
+  function noteRefusal(t) {
+    if (!t || t.state !== 'running' || ++t.refusals < MAX_REFUSALS) return;
+    try { t.send({ type: 'step', label: REFUSAL_WHY }); } catch {}
+    onStop(t, REFUSAL_WHY);
+  }
   function settleTurn(t, result) {
     if (t.state === 'settled') return;
     t.state = 'settled'; clearTimeout(t.startTimer); clearTimeout(t.stopTimer); t.startTimer = t.stopTimer = null; t.startSettle = null;
     t.result = result; t.resolve(result);
   }
-  function onStop(t) {
+  function onStop(t, why) {
     if (t.state === 'settled' || t.state === 'stopping') return;
+    if (why && !t.stopWhy) t.stopWhy = why;
     const was = t.state; t.state = 'stopping';
     denyAll(t);
     t.session?.door?.stop();
@@ -186,8 +199,8 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
     const s = t.session;
     let heard = false;
     try { heard = !!s && !s.dead && !!s.agent?.up && !!s.agent.send({ type: 'stop' }); } catch { heard = false; }
-    if (!heard) { if (s) void endSession(s); return settleTurn(t, { undone: 'Stopped.' }); }
-    t.stopTimer = setTimeout(() => { const mine = t.session; void endSession(mine); settleTurn(t, { undone: 'Stopped.' }); }, stopMs);
+    if (!heard) { if (s) void endSession(s); return settleTurn(t, { undone: undoneText(t) }); }
+    t.stopTimer = setTimeout(() => { const mine = t.session; void endSession(mine); settleTurn(t, { undone: undoneText(t) }); }, stopMs);
   }
 
   // ---- what the harness says. `mine` is its session: a dead or replaced session says nothing to anyone.
@@ -215,13 +228,14 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
     else if (m.type === 'did') { // think: from the end of the step before (or the person's words) to the start of this one. Steps side by side have none.
       const at = Date.now(), took = (m.ms ?? 0) + (m.waited ?? 0), think = m.ms === undefined ? undefined : Math.max(0, at - took - t.last); t.last = at;
       const asked = m.ms === undefined ? 0 : Math.min(m.ms, t.handsWait); t.handsWait = 0;       // fastagent's own question was open during it
-      const e = { ...about(t), what: m.what, by: t.god && m.by === 'you' ? 'god' : m.by, step: t.done.length + 1, tool: m.tool, ok: m.ok, error: m.error, ms: m.ms === undefined ? undefined : m.ms - asked, waited: (m.waited ?? 0) + asked || undefined, think }; t.done.push(e); t.watch?.step(e); try { record(e); } catch {} }
+      const e = { ...about(t), what: m.what, by: t.god && m.by === 'you' ? 'god' : m.by, step: t.done.length + 1, tool: m.tool, ok: m.ok, error: m.error, ms: m.ms === undefined ? undefined : m.ms - asked, waited: (m.waited ?? 0) + asked || undefined, think }; t.done.push(e); t.watch?.step(e); try { record(e); } catch {}
+      if (e.by === 'refused') noteRefusal(t); else if (e.ok === true) t.refusals = 0; }
     else if (m.type === 'model') { t.models.add(String(m.model)); if (m.from) { t.models.add(String(m.from)); try { record({ kind: 'switch', ...about(t), model: String(m.model), from: String(m.from), what: String(m.why), step: t.done.length }); } catch {} } }
     else if (m.type === 'ask_closed') { const q = t.questions.find((x) => x.brain === m.id && !x.settled); if (q) settleQuestion(t, q, false, { notify: false }); }
     else if (m.type === 'reply') {
       t.failed = m.failed === true ? String(m.text) : '';
       if (t.state === 'running') settleTurn(t, { text: (t.auto || t.god) && t.done.some((e) => e.by !== 'refused') ? `${m.text}\n\n${summary(t.done)}. Type /log to see them.` : m.text, ...(mine.agent?.model ? { model: mine.agent.model } : {}) });
-      else if (t.state === 'stopping') settleTurn(t, { undone: 'Stopped.' });
+      else if (t.state === 'stopping') settleTurn(t, { undone: undoneText(t) });
       // in 'starting' nothing was dispatched yet: a reply now belongs to no turn of ours
     }
     else if ((m.type === 'status' || m.type === 'progress') && t.state !== 'stopping') {
@@ -237,7 +251,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
       if (mine.dead || session !== mine || active !== t || !t) return;
       if (t.startSettle) t.startSettle(mine.words || `${nameOf(t.use)} didn't start.`);
       else if (t.state === 'running') settleTurn(t, { undone: mine.words || `${nameOf(t.use)} stopped working.` });
-      else if (t.state === 'stopping') settleTurn(t, { undone: 'Stopped.' });
+      else if (t.state === 'stopping') settleTurn(t, { undone: undoneText(t) });
     });
   }
 
@@ -282,7 +296,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
     async turn({ use, folder, auto = false, text, fresh = false, send, signal }) {
       if (active) throw new Error('One thing at a time.');
       let resolve; const over = new Promise((ok) => { resolve = ok; });
-      const t = active = { use, auto, god: god() === true, id: randomBytes(4).toString('hex'), said: 0, last: 0, handsWait: 0, troubles: 0, models: new Set(), failed: '', watch: null, result: null, done: [], send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
+      const t = active = { use, auto, god: god() === true, id: randomBytes(4).toString('hex'), said: 0, last: 0, handsWait: 0, troubles: 0, refusals: 0, stopWhy: '', models: new Set(), failed: '', watch: null, result: null, done: [], send, state: 'starting', questions: [], shown: undefined, handsQ: null, session: null,
         startSettle: null, startTimer: null, stopTimer: null, resolve };
       const stop = () => onStop(t);
       hands.listen((q) => fromHands(t, q)); signal?.addEventListener('abort', stop, { once: true });
@@ -337,7 +351,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
     async close() {
       const t = active;
       if (t && t.state === 'starting' && t.startSettle) t.startSettle('Stopped.');
-      else if (t && t.state !== 'settled') { denyAll(t, false); settleTurn(t, { undone: 'Stopped.' }); }
+      else if (t && t.state !== 'settled') { denyAll(t, false); settleTurn(t, { undone: undoneText(t) }); }
       await endSession(session);
     },
   };
