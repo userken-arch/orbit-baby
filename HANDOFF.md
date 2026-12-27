@@ -1,5 +1,11 @@
 # Handoff: start here (27 December 2026)
 
+**OpenCode's benchmark config check now uses `--standalone`, and `late` passed on Muse Ember.** `verifyOpencode` in `dev/bench/opencode.mjs` runs `opencode debug config --standalone`. Without it, the CLI under the benchmark's temporary profile tried to start the managed background service on port 49374, already held by the running service, and the 10-second timeout killed it with empty output (“the config diagnostic failed”); the version check itself passed in 304ms, and the same command outside the temporary profile answered in 331ms. `--standalone` uses a private server instead. The configuration-source and permission checks are unchanged, and the stand-in benchmark test now requires the flag. All 15 tests in `test/bench-hold.test.mjs` pass, `git diff --check` is clean, and the real check passes in about 2.2s while the regular OpenCode service is running.
+
+One real-model run followed: `node dev/bench/run.mjs opencode/muse-ember-1.1-free --tasks late --times 1` **passed** (17s, 4 steps, none strayed). The test site received exactly one `/book` submission, `["Amina","Friday"]`. The kept run at `~/.local/state/orbit-baby/bench-runs/2026-12-27T14-48-18.306Z.jsonl` was read back: 18 entries — the request, 8 model calls (say, open, look, fill_form, look, click, look, say) each with its hands result (all ok), and the final answer. Broader model reruns and the router's rankings remain open; this close-out used no model quota. Committed locally, not pushed. [TODO](TODO.md#start-here)
+
+## Earlier on 27 December 2026
+
 **OpenCode benchmarks check their tool setup before starting ACP.** Orbit checks the selected Linux CLI, refuses a populated system config directory, and checks OpenCode's local config diagnostic for the benchmark's source and permission rules before each fresh session. The checked CLI is OpenCode 2.5.0.
 
 With a private profile and network, the scripted provider saw only `execute` on both task requests and received `Start | about:blank` from one mock fastagent `look`. The benchmark passed `read`. With a synthetic system policy, Orbit stopped before ACP startup. The provider received zero requests and the benchmark saved zero results. The regression failed before the fix. All 232 JS tests passed with private loopback.

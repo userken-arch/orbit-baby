@@ -69,7 +69,7 @@ async function bench(t, args, { agent = 'tries', diagnostic = 'normal' } = {}) {
   writeFileSync(join(data, 'opencode/auth.json'), '{}');
   put('opencode', `case "$*" in
   --version) echo 'opencode v2.5.0'; exit;;
-  'debug config')
+  'debug config --standalone')
     ${diagnostic === 'unavailable' ? 'exit 1;' : ''}
     exec "${process.execPath}" -e '
       const { permission } = JSON.parse(require("node:fs").readFileSync(process.env.OPENCODE_CONFIG));

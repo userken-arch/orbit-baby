@@ -22,7 +22,8 @@ export function verifyOpencode(command, { cwd, env }) {
   try { version = run(['--version']).trim(); } catch { throw unverified('the version check failed'); }
   // This combination of CLI, config sources and permission rules was checked at the provider.
   if (version !== 'opencode v2.5.0') throw unverified('this CLI version has not been checked');
-  try { sources = JSON.parse(run(['debug', 'config'])); } catch { throw unverified('the config diagnostic failed'); }
+  // --standalone: a private server, not the background service the temp profile cannot discover.
+  try { sources = JSON.parse(run(['debug', 'config', '--standalone'])); } catch { throw unverified('the config diagnostic failed'); }
   if (!Array.isArray(sources)) throw unverified('the config diagnostic has an unknown format');
   const directories = new Set([system, join(env.XDG_CONFIG_HOME, 'opencode')]);
   const documents = sources.filter((source) => source?.type !== 'directory' || !directories.has(source.path));
