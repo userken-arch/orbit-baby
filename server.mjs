@@ -14,7 +14,7 @@ import { saveModel } from './setup.mjs';
 import { createHands } from './hands.mjs';
 import { godCommand, godmode } from './godmode.mjs';
 import { askingFirst } from './guard.mjs';
-import { autos, chosen, choose, createBrain, installed, nameOf, phoneFor } from './harness/index.mjs';
+import { autos, chosen, choose, createBrain, installed, nameOf, phoneFor, sessionFilePath } from './harness/index.mjs';
 import { createRouter } from './harness/router.mjs';
 import { createLog } from './harness/log.mjs';
 import { createChatLink } from './chatlink.mjs';
@@ -499,7 +499,7 @@ process.on('exit', () => ownHands?.close());
 let harness = null, wantFresh = false;
 const activity = createLog();
 const WHO = { you: 'you allowed it', refused: 'refused', rule: 'allowed by a rule', auto: 'Auto allowed it', god: 'godmode' };
-export async function askHarness({ use, folder, auto = false, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine(), ...(process.env.ORBIT_ROUTER === 'off' ? {} : { route: createRouter() }), god: godmode, record: (e) => activity.add(e) }))) {
+export async function askHarness({ use, folder, auto = false, text, fresh, send, signal }, brainOf = () => (harness ??= createBrain({ hands: mine(), sessionFile: sessionFilePath(), ...(process.env.ORBIT_ROUTER === 'off' ? {} : { route: createRouter() }), god: godmode, record: (e) => activity.add(e) }))) {
   if (text === '/log') {
     const plain = (s) => String(s).replace(/[`*_\[\]<>]/g, '\\$&');
     const lines = activity.recent(20).map((e) => `- ${new Date(e.at).toLocaleTimeString()} · ${e.agent} · ${WHO[e.by] || e.by}: ${plain(e.what)}${e.ms >= 1000 ? ` (${(e.ms / 1000).toFixed(1)} s)` : ''}${e.ok === false ? ` · **failed**${e.error ? `: ${plain(e.error)}` : ''}` : ''}`);

@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { choose, chosen, createBrain, installed, onPath } from '../harness/index.mjs';
+import { choose, chosen, createBrain, installed, onPath, sessionFilePath } from '../harness/index.mjs';
 import { inParts } from '../harness/words.mjs';
 
 const nap = (ms = 10) => new Promise((r) => setTimeout(r, ms));
@@ -28,6 +28,40 @@ test('a session is kept from turn to turn, and a new one is made for another fol
   assert.deepEqual(await turn('a'), { text: 're a' }); await turn('b'); assert.equal(s.made.length, 1); assert.deepEqual(s.made[0].said, ['a', 'b']);
   s.made[0].up = false; await turn('c'); assert.equal(s.made.length, 2); assert.equal(s.made[1].o.resume, 's1');
   await turn('d', { fresh: true }); assert.equal(s.made.length, 3); assert.equal(s.made[2].o.resume, undefined); await turn('e', { folder: '/x' }); assert.equal(s.made[3].o.cwd, '/x'); assert.ok(s.made.slice(0, 3).every((m) => m.closed)); await s.brain.close();
+});
+test('an Orbit restart goes back to the same session, and nothing sent is sent again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-session-')), sessionFile = join(dir, 'session.json'), opts = { brain: { sessionFile } };
+  const first = setup(opts), p1 = first.go('first part'); await nap(20); first.made[0].o.onMessage({ type: 'reply', text: 're first' }); assert.deepEqual(await p1, { text: 're first' });
+  await first.brain.close();          // Orbit stopped; the next createBrain is a restarted Orbit
+  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+  assert.ok(!readFileSync(sessionFile, 'utf8').includes('first part'), 'only the session’s id, agent and folder are kept, not what was typed');
+  const kept = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  assert.deepEqual(Object.keys(kept).sort(), ['agent', 'folder', 'id']);
+  assert.deepEqual(kept, { id: 's1', agent: 'claude', folder: '/w' });
+  const second = setup(opts), p2 = second.go('second part'); await nap(20);
+  assert.equal(second.made[0].o.resume, 's1'); assert.deepEqual(second.made[0].said, ['second part'], 'what was sent before the restart is not sent again');
+  second.made[0].o.onMessage({ type: 'reply', text: 're second' }); assert.deepEqual(await p2, { text: 're second' }); await second.brain.close();
+});
+test('a fresh start, another folder, or leaving to another brain ends the kept session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-session-')), sessionFile = join(dir, 'session.json'), opts = { brain: { sessionFile } };
+  const turnOn = async (s, text, m = {}) => { const p = s.go(text, m); await nap(20); s.made.at(-1).o.onMessage({ type: 'reply', text: `re ${text}` }); return p; };
+  const first = setup(opts); assert.deepEqual(await turnOn(first, 'a'), { text: 're a' }); await first.brain.close();
+  const second = setup(opts); await turnOn(second, 'b', { fresh: true }); assert.equal(second.made[0].o.resume, undefined, 'a fresh start (/new, or put away) does not go back'); await second.brain.close();
+  const third = setup(opts); await turnOn(third, 'c', { folder: '/x' }); assert.equal(third.made[0].o.resume, undefined, 'another folder does not go back'); assert.equal(third.made[0].o.cwd, '/x');
+  await third.brain.leave(); assert.equal(existsSync(sessionFile), false, 'leaving to another brain clears the kept session');
+  const fourth = setup(opts); await turnOn(fourth, 'd', { folder: '/x' }); assert.equal(fourth.made[0].o.resume, undefined); await fourth.brain.close();
+});
+test('choosing another agent clears the kept session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-session-')), sessionFile = join(dir, 'session.json'), opts = { brain: { sessionFile } };
+  const first = setup(opts); const p1 = first.go('a'); await nap(20); first.made[0].o.onMessage({ type: 'reply', text: 're a' }); await p1; await first.brain.close();
+  const second = setup(opts); const p2 = second.brain.turn({ use: 'codex', folder: '/w', text: 'b', send() {} }); await nap(20);
+  assert.equal(second.made[0].o.resume, undefined, 'another agent does not resume the kept session');
+  assert.equal(second.made[0].use, 'codex');
+  second.made[0].o.onMessage({ type: 'reply', text: 're b' }); await p2; await second.brain.close();
+  assert.deepEqual(JSON.parse(readFileSync(sessionFile, 'utf8')), { id: 's1', agent: 'codex', folder: '/w' });
+});
+test('the everyday session pointer path follows XDG_CONFIG_HOME', () => {
+  assert.equal(sessionFilePath({ env: { XDG_CONFIG_HOME: '/private/config' }, home: '/unused' }), '/private/config/orbit-baby/session.json');
 });
 test('questions of the harness and of fastagent come one at a time, and each answer goes to who asked', async () => {
   const s = setup(); const p = s.go('x'); await nap(20); const h = s.made[0], asks = () => s.events.filter((e) => e.type === 'question').map((e) => e.question?.id ?? null);

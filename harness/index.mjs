@@ -31,6 +31,11 @@ export const installed = (o) => Object.entries(HARNESSES).filter(([, h]) => h.fi
 
 // ------------------------------------------------------------------ the person's choice, in ~/.config/orbit-baby/brain.json
 const file = (env, home) => join(env.XDG_CONFIG_HOME || join(home, '.config'), 'orbit-baby', 'brain.json');
+export const sessionFilePath = ({ env = process.env, home = homedir() } = {}) => join(env.XDG_CONFIG_HOME || join(home, '.config'), 'orbit-baby', 'session.json');
+// Rule 10: keep only the session id, agent and folder, readable only by the person. A fresh start, another agent/folder or another brain ends it; Orbit closing does not.
+function readKeptSession(path) { try { const o = JSON.parse(readFileSync(path, 'utf8')); return o && typeof o.id === 'string' && o.id && nameOf(o.agent) && isAbsolute(o.folder || '') ? { id: o.id, agent: o.agent, folder: o.folder } : null; } catch { return null; } }
+function writeKeptSession(path, o) { let part; try { mkdirSync(dirname(path), { recursive: true, mode: 0o700 }); part = `${path}.${randomBytes(4).toString('hex')}`; writeFileSync(part, JSON.stringify({ id: o.id, agent: o.agent, folder: o.folder }, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(part, path); } catch {} finally { if (part) try { rmSync(part, { force: true }); } catch {} } }
+function clearKeptSession(path) { if (!path) return; try { rmSync(path, { force: true }); } catch {} }
 // Auto: the agent's own safety check decides instead of the person. Only for agents that have one; kept for each agent.
 export const CAN_AUTO = ['claude', 'codex'];
 export function autos({ env = process.env, home = homedir() } = {}) {
@@ -108,7 +113,7 @@ export function serveHands(line, hands, { allowed, onRefusal }) {
 // questions, its timers and its session. One Session object owns an agent and its door. Anything
 // arriving from a session or a turn that is no longer the live one is refused, never routed on.
 // handsOnly: only for the benchmark. The agent gets no tool but Orbit's hands; so far only Claude Code's harness can do that itself.
-export function createBrain({ hands, handsOnly = false, agentEnv, route = null, watch = {}, god = () => false, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
+export function createBrain({ hands, handsOnly = false, agentEnv, route = null, sessionFile = null, watch = {}, god = () => false, make = (use, o) => { const found = HARNESSES[use].find(); if (!found) throw new Error(`${nameOf(use)} isn't installed any more, or isn't on Orbit's PATH.`); return HARNESSES[use].make(o, found); }, startMs = 90_000, stopMs = 15_000, log = () => {}, record = () => {} }) {
   const MAX_REFUSALS = 3;   // refusals in a row, with no step that worked between them, end the turn (rule 1)
   const REFUSAL_WHY = `Stopped after ${MAX_REFUSALS} refusals in a row, so nothing more was done. Ask again when you want to go on.`;
   let session = null, key = '', active = null, leaving = false;   // session: { agent, key, door, dead, words, ending }
@@ -303,14 +308,18 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
       try {
         if (signal?.aborted) return { undone: 'Stopped.' };
         const want = JSON.stringify([use, folder, auto]);
+        if (sessionFile && fresh) clearKeptSession(sessionFile);   // /new or put away: the kept session ends here
         if (session && (fresh || key !== want)) await Promise.race([endSession(session), over]);      // Stop doesn't wait for a slow close
         if (!session?.agent?.up) {
-          const back = session && key === want && !fresh ? session.agent?.id : null;
+          let back = session && key === want && !fresh ? session.agent?.id : null;
+          let fromKept = false;       // the id came from the file kept across a restart of Orbit
+          if (!back && sessionFile && !fresh) { const kept = readKeptSession(sessionFile); if (kept?.agent === use && kept.folder === folder) { back = kept.id; fromKept = true; } else if (kept) clearKeptSession(sessionFile); }   // another agent or folder ends the kept conversation
           if (session) await Promise.race([endSession(session), over]);
           if (t.state !== 'starting') return await over;          // Stop came while the old one was closing: nothing new is started
           try { send({ type: 'step', label: `Starting ${nameOf(use)}` }); } catch {}
-          await begin(t, use, folder, back || undefined, auto);
+          try { await begin(t, use, folder, back || undefined, auto); } catch (e) { if (fromKept) clearKeptSession(sessionFile); throw e; }   // a kept session the agent no longer has is gone: don't offer it again
           key = want;
+          const sid = t.session?.agent?.id; if (sessionFile && typeof sid === 'string' && sid) writeKeptSession(sessionFile, { id: sid, agent: use, folder });
         } else t.session = session;
         if (t.state === 'settled') return await over;
         if (t.state === 'stopping') return { undone: 'Stopped.' };
@@ -322,6 +331,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
           try { t.send({ type: 'step', label: words.slice(0, 200) }); } catch {}
         } });
         try { said = !!t.session?.agent?.say(text); } catch { said = false; }
+        if (said && sessionFile) { const sid = t.session?.agent?.id; if (typeof sid === 'string' && sid) writeKeptSession(sessionFile, { id: sid, agent: use, folder }); }   // a harness may only know its session's id once a turn starts
         if (!said) return { undone: `${nameOf(use)} couldn't take that just now. Try again.` };
         return await over;
       } catch (e) { return { undone: e?.message || String(e) }; }
@@ -333,7 +343,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
         try { t.session?.door?.stop(); } catch {}
         hands.listen(null);
         if (active === t) active = null;
-        if (leaving) { leaving = false; await endSession(t.session); }
+        if (leaving) { leaving = false; await endSession(t.session); clearKeptSession(sessionFile); }
       }
     },
     // The person's own Allow / Don't, for the question on the orb and no other.
@@ -347,7 +357,7 @@ export function createBrain({ hands, handsOnly = false, agentEnv, route = null, 
       return settleQuestion(t, q, allow).took !== false;
     },
     // Someone else answers from now on: the session ends, after the turn that may still be running.
-    async leave() { if (active) leaving = true; else await endSession(session); },
+    async leave() { clearKeptSession(sessionFile); if (active) leaving = true; else await endSession(session); },
     async close() {
       const t = active;
       if (t && t.state === 'starting' && t.startSettle) t.startSettle('Stopped.');
