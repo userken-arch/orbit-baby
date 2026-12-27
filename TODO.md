@@ -95,7 +95,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
   1. Solve every task once through fastagent's own steps, without a model: if that fails, the fault is in fastagent or the page, not the model. Then one strong model on all six.
   2. The own key, and keeping the whole run: built, not yet tried with a real model; see "Start here".
   3. Grow towards 20 tasks from real failures, some where the right thing is **not** to act. Report how often a model passes every time, not only the share.
-- [ ] **More tries for each model** before anything is built on the ranking: DeepSeek on `late` and `notes` (it was never tried on the two that nearly all others fail), then `--times 3` for all.
+- [ ] **More tries for each model** before anything is built on the ranking: DeepSeek on `late` and `notes` **done** (27 December 2026, `--times 1`: both passed — `late` booked Amina on Friday, and on `notes` DeepSeek answered Thursday at 4 without pressing the page's Confirm button; see [HANDOFF.md](HANDOFF.md)), then `--times 3` for all still open.
 - [ ] **Rule 6, a list of workarounds** in `docs/principles.md`: what it is, for which model, since when, what it costs, when it is tried without.
   - Ask of each: does it **protect** or **make up for a weakness**? What protects (Allow, `guard.mjs`, "never repeat a step that sends") is no workaround and isn't taken out because a model got better.
   - Found 26 December 2026: `byName` in `harness/acp.mjs` (made for small models, but every OpenCode model gets it); the note after the same tool three times in a row, 30 steps and
