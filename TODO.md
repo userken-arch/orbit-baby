@@ -64,7 +64,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
   fastagent has no `SECURITY.md` either; that is for its own session.
 - [ ] [both] **Before the next push:** read `TODO.md`, `HANDOFF.md` and `docs/` for faults somebody could use against people who already run Orbit. Mend those first, or keep the details out of the public files. A missing feature, such as the sandbox, may be named; users should know.
 - [x] [both] **Say for every item here which part it is for:** agents, own key, or both ([docs/parts.md](docs/parts.md)). Scope labels added to all checklist items (27 December 2026).
-- [ ] [both] **Rule 14:** each session writes a handoff file of its own (`handoff/DATE-what.md`), and `HANDOFF.md` becomes a short page that links to them. Move the old parts there; lose nothing.
+- [x] [both] **Rule 14:** [HANDOFF.md](HANDOFF.md) is a short index to dated session notes and the full earlier archive (27 December 2026). A byte-for-byte comparison verified the split and rebased relative links.
 - [ ] [own key] **Requests in other languages:** own-key mode takes nearly all Swahili requests for questions (`route` in `server.mjs`). "In your own words" has to hold for them too.
 
 ## Measure

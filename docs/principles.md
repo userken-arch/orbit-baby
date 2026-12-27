@@ -56,7 +56,7 @@ All approved by Ken on 26 December 2026: first 39, one article at a time, then m
 | 14a | default | [6]: in one run each, a model that saved everything (413 files) got much less far than one that saved plans and tested lessons (9 files). A guide and not a filter: strict rules on what to save cost strong models much of the gain | a fresh session can say what is done, what is next and what is unsure |
 | 14b | default | [6]: one wrong note sent the agent back three times; corrected, it got through | notes say "checked", "seen once" or "guess" |
 | 14c | default | [6]: longer instructions are followed less, and a mistake there reaches every session | `AGENTS.md` stays about a page |
-| 14d | default, **not done** | [6]: 41 of 57 facts survived on a page that several agents wrote, 57 of 57 with one writer for each page | each session has a handoff file of its own (to be done) |
+| 14d | default, **in use** | [6]: 41 of 57 facts survived on a page that several agents wrote, 57 of 57 with one writer for each page | [HANDOFF.md](../HANDOFF.md) links to each session file and the earlier archive |
 | 15a | decided | fastagent is a project of its own, with its own agent | no fastagent files in a change |
 | 15b | decided | [1]: what is loaded in every session brings a planted instruction back each time | each rule here has a source and a date |
 
