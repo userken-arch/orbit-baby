@@ -63,7 +63,7 @@ end-to-end encrypted, so Telegram can read what goes through them. The token is 
 
 - **The key:** without one the panel asks for it: Anthropic, OpenRouter, Groq, or any OpenAI-compatible server by address and model, also a local
   one without a key. It is kept in `~/.config/orbit-baby/model.json`, readable only by you; **Model** in the panel changes it. The variables below win over it.
-- **Asking:** answers streamed from your model. A research or news request searches the web and answers with `[n]` citations.
+- **Asking:** answers streamed from your model. For research and news, Orbit can search the web and cite sources with `[n]`. The model can use recent conversation and selected text to plan up to three short queries. The search service receives the queries. Orbit combines up to eight results, then reads up to three public pages for relevant excerpts. If nothing turns up, the panel tells you the answer comes from model knowledge.
 - **Doing:** a request that starts with something to do ("open…", "send…") folds the panel into the orb, which shows each step with **Stop**,
   Orbit's or fastagent's **Allow / Don't**, and what came of it. Don't, Stop or no answer ends the task in code (`core/src/hands.rs`).
 - **Checked by Orbit itself** (`core/src/hands.rs`): it asks before opening an address, starting an app, taking a screenshot or filling in a form; only

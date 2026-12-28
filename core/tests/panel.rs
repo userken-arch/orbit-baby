@@ -16,6 +16,9 @@ struct Server {
 }
 impl Server {
     fn start(with_agent: bool) -> Self {
+        Self::with_search(with_agent, "")
+    }
+    fn with_search(with_agent: bool, search: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -36,6 +39,7 @@ impl Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_orbit-server"))
             .env_clear()
             .env("HOME", home.path())
+            .env("ORBIT_BABY_SEARXNG_URL", search)
             .env("PATH", path)
             .env("XDG_RUNTIME_DIR", home.path())
             .stdin(Stdio::piped())
@@ -274,4 +278,92 @@ fn log_shows_last_twenty_valid_steps_across_rotation() {
         steps,
         (2..22).map(|i| format!("step {i}")).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn web_research_plans_searches_and_cites_in_order() {
+    use std::{io::Read, net::TcpListener, thread};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        for _ in 0..5 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(&socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(input.read_line(&mut head).unwrap() > 0)
+            }
+            let n = head
+                .to_lowercase()
+                .lines()
+                .find_map(|h| h.strip_prefix("content-length: "))
+                .unwrap_or("0")
+                .parse()
+                .unwrap();
+            let mut data = vec![0; n];
+            input.read_exact(&mut data).unwrap();
+            let reply = if head.starts_with("GET /v1/models") {
+                json!({"data":[{"id":"fixture"}]}).to_string()
+            } else if head.starts_with("GET /search?") {
+                assert!(!head.to_lowercase().contains("authorization:"));
+                let name = if head.contains("q=alpha") {
+                    "alpha"
+                } else {
+                    assert!(head.contains("q=beta"));
+                    "beta"
+                };
+                // Private result URLs must never become a page request to this fixture.
+                json!({"results":[{"url":format!("http://{addr}/{name}"),"title":name,"content":"a snippet"}]}).to_string()
+            } else {
+                assert!(head.starts_with("POST /v1/chat/completions"));
+                let v: Value = serde_json::from_slice(&data).unwrap();
+                let content = v["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap();
+                if v["stream"] == false {
+                    assert!(content.contains("prior subject"));
+                    json!({"choices":[{"message":{"content":r#"{"queries":["alpha","beta","alpha"]}"#}}]}).to_string()
+                } else {
+                    assert!(content.contains("[1] alpha") && content.contains("[2] beta"));
+                    assert!(!v["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("a snippet"));
+                    let delta = json!({"choices":[{"delta":{"content":"Local evidence [1] [2]"}}]});
+                    format!("data: {delta}\n\ndata: [DONE]\n\n")
+                }
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            )
+            .unwrap();
+        }
+    });
+    let server = Server::with_search(false, &format!("http://{addr}"));
+    assert_eq!(
+        server
+            .post(
+                "model",
+                json!({"baseUrl":format!("http://{addr}/v1"),"model":"fixture","key":"local-only"})
+            )
+            .status(),
+        200
+    );
+    let body=server.post("ask",json!({"q":"can you find out who made this","act":true,"history":[{"role":"user","content":"prior subject"}]})).text().unwrap();
+    let events: Vec<Value> = body
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        events.iter().find(|m| m["type"] == "sources").unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(body.contains("Local evidence [1] [2]"));
+    worker.join().unwrap();
 }
