@@ -1,11 +1,11 @@
 # Moving Orbit’s JavaScript to Rust
 
-Preparation note, 27 December 2026. No runtime change. The goal from
+The Linux desktop now defaults to the Rust server. See [progress](../core/PROGRESS.md) before using the historical plan below. The goal from
 [Parts](parts.md)
 is to run Orbit without Node except for the Claude SDK helper. A brain someone
 installs separately may have its own dependencies.
 
-## First session after reset
+## Original plan from 27 December 2026
 
 Ken is still building Orbit. Build the shared core once, directly in Rust.
 Keep JS as a runnable reference. No parallel feature work or second core in JS.

@@ -3,7 +3,7 @@
 > A small orb that is always on your screen, and a panel you type into without leaving what you're doing. It answers,
 > or does things on your screen with [fastagent](https://github.com/userken-arch/fastagent)'s hands.
 
-The program is in `app/` (Rust). It starts `server.mjs`, which only it can talk to. fastagent brings the hands in the browser
+On Linux the Rust desktop in `app/` starts a second copy of itself as the server in `core/`. The two processes share a private token. fastagent brings the hands in the browser
 and on the desktop, and asks before what sends, posts, buys, deletes or types a password.
 
 ## Who answers
@@ -16,18 +16,13 @@ The **Model** button (or `orbit setup`) asks who should answer. The choice is ke
 
 What you type goes to the agent, with selected text if "Sees" is on. The orb shows its steps, its permission questions (Allow means once) and its answer;
 Stop interrupts it. The conversation goes on until you type `/new`, put it away with ✕, or choose another agent or folder. An agent that is set up
-not to ask, asks nothing here either. All of them use Orbit's one fastagent, through `harness/bridge.mjs`, with the checks of `guard.mjs` in front, and only
+not to ask, asks nothing here either. All of them use Orbit's one fastagent, through the Rust bridge, with the checks of [hands.rs](core/src/hands.rs) in front, and only
 while a turn runs. How a harness is written: [harness/README.md](harness/README.md).
 
 **Ask me or Auto** (Claude Code and Codex, in the same Model view). Ask me is the default. In Auto the agent's own safety check decides instead of you;
-fastagent still asks before the screen steps it sees as risky. Each step an agent takes is written to `~/.local/state/orbit-baby/activity.jsonl` with who let
-it through, how long the model thought and the step took, and what went wrong; `/log` shows the last 20, `node dev/steps.mjs` whole turns. Not kept: what you typed and
-what the agent answered; but a command can hold words of yours (with OpenCode and other ACP agents, what is in quotes is left out). An agent that can run commands could edit that file, so it is for reviewing, not proof.
+fastagent still asks before the screen steps it sees as risky. The Rust activity log records categories of permission decisions in `~/.local/state/orbit-baby/activity.jsonl`. Use `/log` to read the last 20.
 
-**Godmode:** `/godmode on` in the panel answers every question yes at once: the agent's, fastagent's and Orbit's. It then sends, posts, pays and deletes
-without asking, also when a page or a mail talks the model into it. It stays on until `/godmode off` (`/godmode` says which); steps then start with GODMODE. Stop still works, script
-addresses are still refused, and a phone can only turn it off. It also sets `"godmode": true` in fastagent's settings, so fastagent
-stops asking in every program that uses it, not only in Orbit.
+**Godmode** automatically approves Orbit task questions. Use `/godmode` to check and `/godmode off` to disable it. Only the desktop accepts `/godmode on`. This allows dangerous actions including purchases and deletion. The Rust backend leaves fastagent’s separate settings alone.
 
 ## Run
 
@@ -43,7 +38,7 @@ It runs on Hyprland, Sway, KDE Plasma, and GNOME with the extension in `gnome/`.
 
 On Linux, Claude Code's sandbox needs `bubblewrap` (`bwrap`) and `socat` on Orbit's `PATH`. On Debian or Ubuntu, install them with `sudo apt install bubblewrap socat`; on other distributions, install those package names with the system package manager. Restart Orbit after installing them.
 
-Orbit passes each agent its runtime environment and the provider settings listed in [the agent launcher](harness/index.mjs). For Claude Code, set `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` in Orbit's launch environment if that launch also supplies AWS or Google Cloud credentials. For Gemini CLI's Vertex AI settings, set `GOOGLE_GENAI_USE_VERTEXAI` there.
+Orbit passes each agent its runtime environment and the provider settings listed in [the Rust launcher](core/src/config.rs). For Claude Code, set `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` in Orbit's launch environment if that launch also supplies AWS or Google Cloud credentials. For Gemini CLI's Vertex AI settings, set `GOOGLE_GENAI_USE_VERTEXAI` there.
 
 **KDE Plasma:** for a shortcut: System Settings → Keyboard → Shortcuts → Add New → Command, enter the full path of `orbit`
 followed by `toggle`, and give it a key. Checked on KWin 6.8 without the rest of Plasma; clicking and typing in other apps on KDE is not checked.
@@ -53,13 +48,13 @@ In the panel: `Enter` sends, `Esc` closes. Text you have selected goes along whi
 ## From your phone (Telegram)
 
 ```bash
-node telegram.mjs setup     # make a bot with @BotFather, paste its token, send the shown code to the bot
-node telegram.mjs off       # forget it
+app/target/release/orbit telegram setup     # make a bot with @BotFather, paste its token, send the shown code to the bot
+app/target/release/orbit telegram off       # forget it
 ```
 
 Restart Orbit after either. What you write to the bot is asked as if typed in the panel: the orb shows it, its steps and the answer, and a question
 can be answered with **Allow** / **Don't** on either. **Stop** on the orb or `/stop` ends it; `/new` works. Only the paired account is heard. It works while Orbit is running and the computer is awake; a message sent while it was off
-is not carried out later. You write in text only; with an agent (not your own key) you can ask it to send you a screenshot.
+is not carried out later. The Rust phone interface currently supports text and approvals.
 
 Whoever gets into your Telegram account can use this computer through Orbit, and in **Auto** without being asked first. Bot chats are not
 end-to-end encrypted, so Telegram can read what goes through them. The token is kept in `~/.config/orbit-baby/telegram.json`.
@@ -68,17 +63,19 @@ end-to-end encrypted, so Telegram can read what goes through them. The token is 
 
 - **The key:** without one the panel asks for it: Anthropic, OpenRouter, Groq, or any OpenAI-compatible server by address and model, also a local
   one without a key. It is kept in `~/.config/orbit-baby/model.json`, readable only by you; **Model** in the panel changes it. The variables below win over it.
-- **Asking:** answers streamed from your model. "who is…" or "latest on…" searches the web and answers with `[n]` citations.
+- **Asking:** answers streamed from your model. A research or news request searches the web and answers with `[n]` citations.
 - **Doing:** a request that starts with something to do ("open…", "send…") folds the panel into the orb, which shows each step with **Stop**,
-  Orbit's or fastagent's **Allow / Don't**, and what came of it. Don't, Stop or no answer ends the task in code (`server.mjs` `actFor`, `hands.mjs`).
-- **Checked by Orbit itself** (`guard.mjs`): it asks before opening an address, starting an app, taking a screenshot or filling in a form; only
+  Orbit's or fastagent's **Allow / Don't**, and what came of it. Don't, Stop or no answer ends the task in code (`core/src/hands.rs`).
+- **Checked by Orbit itself** (`core/src/hands.rs`): it asks before opening an address, starting an app, taking a screenshot or filling in a form; only
   http and https addresses are opened; a file is attached only after you have seen its real path and the site; `FASTAGENT_RISK` isn't passed on.
 
 ## Tests
 
 ```bash
-node --test test/                  # JS
-cd app && cargo test               # Rust
+node --test test/                  # JavaScript reference
+cargo test --manifest-path core/Cargo.toml -j1
+cargo test --manifest-path app/Cargo.toml -j1
+ORBIT_WIRE_SERVER="$PWD/core/target/debug/orbit-server" ORBIT_BRAIN_WIRE="$PWD/core/target/debug/brain-wire" node --test test/contract/
 app/tests-linux/run.sh             # hidden Hyprland, GNOME and KDE desktops, with stand-in models
 node dev/fake-chat.mjs             # a stand-in for Claude Code's questions (run Orbit with ORBIT_CHAT=1)
 ```
@@ -101,12 +98,13 @@ it; for wider research, run a SearXNG.
 ## How it works
 
 ```
-app/ (orbit) ── its own port and secret ──▶ server.mjs
-                                              ├─ /api/ask   answer, do a task, or pass the words to your agent (NDJSON)
-                                              ├─ harness/   Claude Code, Codex, ACP agents
-                                              └─ agent.mjs  the loop ─┬─ brain.mjs  the model (your key)
-                                                                      └─ mcp.mjs    `fa mcp` (found by fastagent.mjs)
+orbit → orbit --orbit-server
+           ├─ API model → guarded fastagent tools
+           ├─ ACP agents and Codex → orbit --orbit-bridge → guarded fastagent tools
+           └─ Claude Code → harness/claude-helper.mjs → Claude Agent SDK
 ```
+
+The old JS backend remains available for comparison with `ORBIT_SERVER="$PWD/server.mjs" app/target/release/orbit` from the repo root. Node is needed for that reference, the JS test fixtures and the Claude SDK helper. The Rust HTTP client uses OpenSSL on Linux. For a source build, install the OpenSSL development files and pkg-config.
 
 ## Limits
 

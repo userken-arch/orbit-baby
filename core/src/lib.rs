@@ -99,17 +99,24 @@ pub struct TurnMachine {
 }
 
 impl Default for Phase {
-    fn default() -> Self { Self::Idle }
+    fn default() -> Self {
+        Self::Idle
+    }
 }
 
 impl TurnMachine {
-    pub fn phase(&self) -> Phase { self.phase }
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
 
     pub fn begin(&mut self) -> Result<TurnId, BeginError> {
         if matches!(self.phase, Phase::Running | Phase::AwaitingApproval) {
             return Err(BeginError::Busy);
         }
-        let next_turn = self.next_turn.checked_add(1).ok_or(BeginError::IdExhausted)?;
+        let next_turn = self
+            .next_turn
+            .checked_add(1)
+            .ok_or(BeginError::IdExhausted)?;
         self.next_turn = next_turn;
         let id = TurnId(next_turn);
         self.active_turn = Some(id);
@@ -119,7 +126,9 @@ impl TurnMachine {
     }
 
     pub fn ask(&mut self, turn: TurnId) -> Option<QuestionId> {
-        if self.active_turn != Some(turn) || self.phase != Phase::Running { return None; }
+        if self.active_turn != Some(turn) || self.phase != Phase::Running {
+            return None;
+        }
         let next_question = self.next_question.checked_add(1)?;
         self.next_question = next_question;
         let id = QuestionId(next_question);
@@ -129,7 +138,10 @@ impl TurnMachine {
     }
 
     pub fn answer(&mut self, turn: TurnId, question: QuestionId, allow: bool) -> Option<bool> {
-        if self.active_turn != Some(turn) || self.active_question != Some(question) || self.phase != Phase::AwaitingApproval {
+        if self.active_turn != Some(turn)
+            || self.active_question != Some(question)
+            || self.phase != Phase::AwaitingApproval
+        {
             return None;
         }
         self.active_question = None;
@@ -138,7 +150,9 @@ impl TurnMachine {
     }
 
     pub fn stop(&mut self, turn: TurnId) -> bool {
-        if self.active_turn != Some(turn) || !matches!(self.phase, Phase::Running | Phase::AwaitingApproval) {
+        if self.active_turn != Some(turn)
+            || !matches!(self.phase, Phase::Running | Phase::AwaitingApproval)
+        {
             return false;
         }
         self.active_question = None;
@@ -147,7 +161,8 @@ impl TurnMachine {
     }
 
     pub fn finish(&mut self, turn: TurnId) -> bool {
-        if self.active_turn != Some(turn) || !matches!(self.phase, Phase::Running | Phase::Stopped) {
+        if self.active_turn != Some(turn) || !matches!(self.phase, Phase::Running | Phase::Stopped)
+        {
             return false;
         }
         self.active_turn = None;
@@ -156,3 +171,28 @@ impl TurnMachine {
         true
     }
 }
+pub mod acp;
+use serde_json::{json, Value};
+use std::time::Duration;
+mod agents;
+mod config;
+mod hands;
+mod model;
+pub mod server;
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+const NO_KEY: &str = "No API key. Connect a model or an installed agent.";
+fn http(timeout: u64) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("orbit-baby/0.1")
+        .build()
+        .map_err(|_| "Could not start the HTTP client.".into())
+}
+mod activity;
+mod codex;
+mod scripts;
+mod search;
+pub mod telegram;

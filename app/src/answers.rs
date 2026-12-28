@@ -1,7 +1,7 @@
-//! Questions and answers. For now today's server.mjs does the thinking: the prototype starts its own copy, on a port of its
+//! Questions and answers. The orb launches its own Rust server on a port of its
 //! own, and that copy ends with it. Nothing here is shown until it arrives, so a slow connection never freezes the panel.
 use serde_json::{json, Value};
-use std::{env, fs, io::{BufRead, BufReader, Read, Write}, net::TcpStream, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{channel, Receiver, Sender}, Arc, Mutex}, thread, time::{Duration, Instant}};
+use std::{env, fs, io::{BufRead, BufReader, Read, Write}, net::TcpStream, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{channel, Receiver, Sender}, Arc, Mutex}, thread, time::{Duration, Instant}};
 
 /// Doing: it is something to do, not to answer. Step: what is being done now. Ask: fastagent's question to the person, or none any more.
 /// Undone: it ended without being done, and why. NoKey: there is nobody to ask yet.
@@ -10,7 +10,7 @@ pub struct Asked { pub parts: Receiver<Part>, stop: Arc<AtomicBool>, line: Arc<M
 /// Letting go is Stop: the line is cut at once, and with it the answer or the task at the other end.
 impl Drop for Asked { fn drop(&mut self) { self.stop.store(true, SeqCst); if let Some(c) = self.line.lock().unwrap().take() { let _ = c.shutdown(std::net::Shutdown::Both); } } }
 
-/// Our own server.mjs. It picks a free port and tells only us, through its output; and it answers only who knows `secret`. So no other
+/// Our own child server. It picks a free port and tells only us, through its output; and it answers only who knows `secret`. So no other
 /// program can stand in for it and be handed what the person asked, and no page or program can use it.
 struct Server { child: Child, port: Arc<Mutex<Option<u16>>>, secret: String, born: Instant }
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
@@ -19,11 +19,19 @@ static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 pub fn start() -> Result<(), String> {
     let mut s = SERVER.lock().unwrap();
     if let Some(s) = s.as_mut() { if matches!(s.child.try_wait(), Ok(None)) || s.born.elapsed() < Duration::from_secs(3) { return Ok(()); } }
-    let file = env::var_os("ORBIT_SERVER").map(PathBuf::from)
-        .or_else(|| fs::canonicalize(env::current_exe().ok()?).ok()?.ancestors().map(|d| d.join("server.mjs")).find(|f| f.is_file())).ok_or("server.mjs isn't here, so there is nobody to ask")?;
+    let mut command = if let Some(file) = env::var_os("ORBIT_SERVER") {
+        // Explicit override for comparing the old JS implementation.
+        let mut cmd = Command::new("node");
+        cmd.arg(file);
+        cmd
+    } else {
+        let mut cmd = Command::new(env::current_exe().map_err(|e| e.to_string())?);
+        cmd.arg("--orbit-server");
+        cmd
+    };
     let mut r = [0u8; 24]; fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut r)).map_err(|e| e.to_string())?; let secret: String = r.iter().map(|b| format!("{b:02x}")).collect();
-    let mut child = Command::new("node").arg(&file).env("ORBIT_BABY_PORT", "0").env("ORBIT_BABY_INSIDE", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "Orbit needs Node.js for its answers, and it isn't installed.".into() } else { format!("Orbit's server can't start: {e}") })?;
+    let mut child = command.env("ORBIT_BABY_PORT", "0").env("ORBIT_BABY_INSIDE", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+        .map_err(|e| format!("Orbit could not start its server. {e}"))?;
     // Not in its environment, which other programs of the person's can read.
     child.stdin.as_mut().expect("piped").write_all(format!("{secret}\n").as_bytes()).map_err(|e| e.to_string())?;
     let port = Arc::new(Mutex::new(None)); let (p, out) = (port.clone(), child.stdout.take().expect("piped"));

@@ -62,10 +62,8 @@ What a full harness needs besides, and the own key lacks or has only in part: ro
 
 Orbit's core (orb, Allow, memory, history, hands) on one side; on the other, brains that all speak the same few messages. `harness/README.md` already describes those messages. The own key becomes one more brain behind them.
 
-## Rust, later (decided; Ken's idea: move the JavaScript to Rust later, with a small helper for the Claude Agent SDK)
+## Rust on Linux
 
-- **What for:** one program to install, and no Node for those who don't use Claude Code. **Not for speed:** in the turn we timed, the model's thinking took about 17 of 22 seconds.
-- **It fits:** the app is Rust already (about 1,000 lines; the JavaScript is about 3,200). The helper is mostly there: `harness/claude.mjs`, 204 lines. ACP has a Rust library, `agent-client-protocol`.
-- **When:** after the first memory test, and when the shape above holds. Moving code that still changes daily means writing it twice.
-- **How:** one part at a time, behind the same messages, never all at once. Many tests call the JavaScript functions directly and can't check the Rust; tests that speak the messages can check both, so those come first.
-- Memory in plain text files stays as it is in any language.
+Since 28 December the orb starts its own [Rust server](../core/src/server.rs). The [Rust launcher](../core/src/agents.rs) starts agents. Claude Code still uses a [Node helper](../harness/claude-helper.mjs) for its Agent SDK. The JS backend stays available for comparison.
+
+The [wire tests](../test/contract/) exercise the panel and ACP protocols against either implementation. The JS unit tests still check the reference implementation. See [progress](../core/PROGRESS.md) for remaining differences.

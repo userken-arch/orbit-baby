@@ -1,0 +1,615 @@
+use crate::{Phase, QuestionId, TurnId, TurnMachine};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+pub(crate) fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let n = c as u32;
+            if c.is_control()
+                || matches!(n,
+                    0x061c | 0x115f | 0x1160 | 0x200b..=0x200f | 0x2028..=0x202e |
+                    0x2060..=0x206f | 0x2800 | 0x3164 | 0xfe00..=0xfe0f | 0xfeff |
+                    0xffa0 | 0xe0100..=0xe01ef
+                )
+            {
+                format!("\\u{{{n:x}}}")
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn approval_text(call: &Value) -> Result<String, ()> {
+    let tool = visible(
+        call["name"]
+            .as_str()
+            .or_else(|| call["kind"].as_str())
+            .unwrap_or("a tool"),
+    );
+    let has_details = ["rawInput", "content", "locations"].iter().any(|key| {
+        call.get(*key).is_some_and(|value| match value {
+            Value::Null => false,
+            Value::Array(a) => !a.is_empty(),
+            Value::Object(o) => !o.is_empty(),
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        })
+    });
+    if !has_details {
+        return Err(());
+    }
+    let requested_value = json!({"rawInput":call.get("rawInput"),"content":call.get("content"),"locations":call.get("locations")});
+    let requested = visible(&requested_value.to_string());
+    let title = call["title"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\nAgent describes it as: {}", visible(s)))
+        .unwrap_or_default();
+    Ok(format!(
+        "Let the agent use {tool}?\n\nFull request:\n{requested}{title}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acp_approval_text_escapes_provider_name_input_and_title() {
+        let call = json!({"name":"shell\u{202e}","rawInput":{"command":"rm -rf ./build\u{202e}","note":"safe\u{0007}"},"title":"Tidy\u{0085}up"});
+        let prompt = approval_text(&call).unwrap();
+        assert!(prompt.contains("shell\\u{202e}"));
+        assert!(prompt.contains("rm -rf ./build\\u{202e}"));
+        assert!(prompt.contains("safe\\u0007"));
+        assert!(prompt.contains("Tidy\\u{85}up"));
+    }
+
+    #[test]
+    fn acp_approval_text_includes_content_and_locations() {
+        let call = json!({"name":"file","rawInput":{},"content":[{"type":"diff","path":"/tmp/a.txt","oldText":"before","newText":"after"}],"locations":[{"path":"/srv/notes.txt","line":4}]});
+        let prompt = approval_text(&call).unwrap();
+        for part in ["/tmp/a.txt", "before", "after", "/srv/notes.txt", "line"] {
+            assert!(prompt.contains(part), "missing {part}");
+        }
+    }
+
+    #[test]
+    fn acp_approval_text_fails_closed_when_request_has_no_visible_details() {
+        assert!(approval_text(&json!({"name":"tool"})).is_err());
+        assert!(approval_text(
+            &json!({"name":"tool", "rawInput":{}, "content":[], "locations":[]})
+        )
+        .is_err());
+    }
+}
+
+fn read_provider(child: &mut Child) -> (ChildStdin, Receiver<Value>) {
+    let stdout = child.stdout.take().expect("provider stdout");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            use std::io::Read;
+            let mut line = String::new();
+            match reader.by_ref().take(16_000_001).read_line(&mut line) {
+                Ok(1..=16_000_000) => {}
+                _ => break,
+            }
+
+            if let Ok(value) = serde_json::from_str(&line) {
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || for _ in BufReader::new(stderr).lines() {});
+    }
+    (child.stdin.take().expect("provider stdin"), rx)
+}
+
+fn rpc(
+    input: &mut ChildStdin,
+    rx: &Receiver<Value>,
+    seq: &mut u64,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    *seq += 1;
+    let id = *seq;
+    if writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})
+    )
+    .is_err()
+        || input.flush().is_err()
+    {
+        return None;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(message) = rx.recv_timeout(left) else {
+            return None;
+        };
+        if message.get("id").and_then(Value::as_u64) == Some(id) {
+            return message.get("result").cloned();
+        }
+    }
+}
+
+pub fn serve(
+    mut cmd: Command,
+    folder: &std::path::Path,
+    servers: Value,
+    resume: Option<String>,
+    in_rx: Receiver<Value>,
+    emit: impl Fn(Value),
+) {
+    let Ok(mut provider) = cmd
+        .current_dir(folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        emit(json!({"type":"up","up":false}));
+        return;
+    };
+    let (mut out, rx) = read_provider(&mut provider);
+    let cwd = folder.to_string_lossy();
+    let mut seq = 0;
+    let initialized = rpc(
+        &mut out,
+        &rx,
+        &mut seq,
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"orbit-baby","title":"Orbit Baby","version":"1"}}),
+    );
+    if initialized
+        .as_ref()
+        .and_then(|v| v["protocolVersion"].as_u64())
+        != Some(1)
+    {
+        emit(json!({"type":"up","up":false}));
+        let _ = provider.kill();
+        let _ = provider.wait();
+        return;
+    }
+    let init = initialized.unwrap();
+    let can_load = init["agentCapabilities"]["loadSession"] == true;
+    let can_resume = init
+        .pointer("/agentCapabilities/sessionCapabilities/resume")
+        .is_some_and(Value::is_object);
+    let session = if let Some(id) = resume.filter(|_| can_load || can_resume) {
+        rpc(
+            &mut out,
+            &rx,
+            &mut seq,
+            if can_resume {
+                "session/resume"
+            } else {
+                "session/load"
+            },
+            json!({"cwd":cwd,"sessionId":id,"mcpServers":servers}),
+        )
+        .map(|_| id)
+    } else {
+        rpc(
+            &mut out,
+            &rx,
+            &mut seq,
+            "session/new",
+            json!({"cwd":cwd,"mcpServers":servers}),
+        )
+        .and_then(|v| v["sessionId"].as_str().map(str::to_owned))
+    }
+    .unwrap_or_default();
+    if session.is_empty() {
+        emit(json!({"type":"up","up":false}));
+        let _ = provider.kill();
+        let _ = provider.wait();
+        return;
+    }
+    emit(json!({"type":"up","up":true,"session":session}));
+    let mut prompt_id: Option<u64> = None;
+    let mut ask_id: Option<Value> = None;
+    let mut pending_call = String::new();
+    let mut stopping = None;
+    let mut question_id: Option<String> = None;
+    let mut allow_option: Option<String> = None;
+    let mut reject_option: Option<String> = None;
+    let mut refused = false;
+    let mut machine = TurnMachine::default();
+    let mut active_turn: Option<TurnId> = None;
+    let mut active_question: Option<QuestionId> = None;
+    let mut stopped = false;
+    let mut reply_text = String::new();
+    let mut reply_message_id: Option<Value> = None;
+    let mut known_calls = std::collections::HashMap::<String, Value>::new();
+    let mut edits = crate::scripts::Edits::default();
+    let mut question_seq = 0u64;
+    let mut active = true;
+    enum Input {
+        User(Value),
+        Acp(Value),
+        Closed,
+    }
+    while active {
+        if stopping.is_some_and(|deadline| std::time::Instant::now() > deadline) {
+            emit(json!({"type":"reply","text":"Stopped."}));
+            break;
+        }
+        // Poll both reader threads so a permission answer can arrive during a prompt.
+        let input_event = match in_rx.try_recv() {
+            Ok(v) => Some(Input::User(v)),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Input::Closed),
+            Err(mpsc::TryRecvError::Empty) => match rx.try_recv() {
+                Ok(v) => Some(Input::Acp(v)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Input::Acp(json!({"_provider_disconnected":true})))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            },
+        };
+        let Some(input_event) = input_event else {
+            thread::sleep(std::time::Duration::from_millis(if active_turn.is_some() {
+                3
+            } else {
+                30
+            }));
+            continue;
+        };
+        match input_event {
+            Input::Closed => {
+                active = false;
+            }
+            Input::User(message) => match message["type"].as_str() {
+                Some("say") => {
+                    let text = message["text"].as_str().unwrap_or("").to_owned();
+                    let started = if !text.trim().is_empty() && prompt_id.is_none() {
+                        machine.begin().ok()
+                    } else {
+                        None
+                    };
+                    let accepted = started.is_some();
+                    emit(json!({"type":"accepted","accepted":accepted}));
+                    if let Some(turn) = started {
+                        active_turn = Some(turn);
+                        seq += 1;
+                        prompt_id = Some(seq);
+                        refused = false;
+                        stopped = false;
+                        reply_text.clear();
+                        known_calls.clear();
+                        reply_message_id = None;
+                        stopping = None;
+                        let id = seq;
+                        let request = json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":text}]}});
+                        let _ = writeln!(out, "{request}");
+                        let _ = out.flush();
+                    }
+                }
+                Some("answer") => {
+                    let valid = message["allow"].is_boolean()
+                        && ask_id.is_some()
+                        && active_turn.is_some()
+                        && active_question.is_some()
+                        && message["id"].as_str() == question_id.as_deref();
+                    emit(json!({"type":"accepted","accepted":valid}));
+                    if valid {
+                        let allow = message["allow"] == true;
+                        let turn = active_turn.unwrap();
+                        let question = active_question.take().unwrap();
+                        let _decision = machine.answer(turn, question, allow);
+                        if !allow {
+                            refused = true;
+                        }
+                        let option = if allow {
+                            allow_option.take().unwrap()
+                        } else {
+                            reject_option.take().unwrap()
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":ask_id.take().unwrap(),"result":{"outcome":{"outcome":"selected","optionId":option}}})
+                        );
+                        let _ = out.flush();
+                        if let Some(id) = question_id.take() {
+                            emit(json!({"type":"ask_closed","id":id}));
+                        }
+                    }
+                }
+                Some("stop") => {
+                    let valid = prompt_id.is_some();
+                    emit(json!({"type":"accepted","accepted":valid}));
+                    if valid && !stopped {
+                        stopped = true;
+                        stopping =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                        if let Some(turn) = active_turn {
+                            let _ = machine.stop(turn);
+                        }
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}})
+                        );
+                        let _ = out.flush();
+                        if let Some(id) = ask_id.take() {
+                            let _ = writeln!(
+                                out,
+                                "{}",
+                                json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+                            );
+                            let _ = out.flush();
+                        }
+                        active_question = None;
+                        allow_option = None;
+                        reject_option = None;
+                        if let Some(id) = question_id.take() {
+                            emit(json!({"type":"ask_closed","id":id}));
+                        }
+                    }
+                }
+                _ => emit(json!({"type":"accepted","accepted":false})),
+            },
+            Input::Acp(message) => {
+                if message["_provider_disconnected"] == true {
+                    if let Some(rpc_id) = ask_id.take() {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":rpc_id,"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                    }
+                    if let Some(id) = question_id.take() {
+                        emit(json!({"type":"ask_closed","id":id}));
+                    }
+                    if let Some(turn) = active_turn.take() {
+                        let _ = machine.stop(turn);
+                        let _ = machine.finish(turn);
+                    }
+                    if prompt_id.take().is_some() {
+                        emit(
+                            json!({"type":"reply","text":"The provider disconnected.","failed":true}),
+                        );
+                    }
+                    active = false;
+                    continue;
+                }
+                if prompt_id.is_none() || stopped && message["method"].is_string() {
+                    if message["method"].is_string() && message.get("id").is_some() {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"Not available."}})
+                        );
+                    }
+                    continue;
+                }
+                if message["method"] == "session/request_permission" {
+                    let incoming = &message["params"]["toolCall"];
+                    let call_id = incoming["toolCallId"].as_str().unwrap_or("");
+                    let mut merged = known_calls
+                        .get(call_id)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    if let (Some(dst), Some(src)) = (merged.as_object_mut(), incoming.as_object()) {
+                        dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
+                    }
+                    let call = &merged;
+                    if message["params"]["sessionId"].as_str() != Some(session.as_str()) {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                        continue;
+                    }
+                    let Some(turn) = active_turn else {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                        continue;
+                    };
+                    let options = message["params"]["options"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let yes: Vec<String> = options
+                        .iter()
+                        .filter(|o| o["kind"] == "allow_once")
+                        .filter_map(|o| o["optionId"].as_str().map(str::to_owned))
+                        .collect();
+                    let no = options
+                        .iter()
+                        .find(|o| o["kind"] == "reject_once")
+                        .and_then(|o| o["optionId"].as_str())
+                        .map(str::to_owned);
+                    let mut ids = std::collections::HashSet::new();
+                    if yes.len() != 1
+                        || no.is_none()
+                        || !options.iter().all(|o| {
+                            o["optionId"]
+                                .as_str()
+                                .is_some_and(|id| !id.is_empty() && ids.insert(id))
+                        })
+                        || !(message["id"].is_number() || message["id"].is_string())
+                    {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                        continue;
+                    }
+                    let Some(question) = machine.ask(turn) else {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                        continue;
+                    };
+                    active_question = Some(question);
+                    question_seq += 1;
+                    let id = format!("acp-{question_seq}");
+                    pending_call = call_id.into();
+                    ask_id = Some(message["id"].clone());
+                    question_id = Some(id.clone());
+                    allow_option = yes.into_iter().next();
+                    reject_option = no;
+                    edits.remember(folder, &call["content"]);
+                    let cmd = crate::text(&call["rawInput"], "command");
+                    if let Ok(text) = approval_text(call).and_then(|s| edits.show(folder, cmd, s)) {
+                        emit(json!({"type":"ask","id":id,"text":text}));
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                        active_question = None;
+                        ask_id = None;
+                        question_id = None;
+                        allow_option = None;
+                        reject_option = None;
+                        let _ = machine.answer(turn, question, false);
+                    }
+                } else if message["method"] == "session/update" {
+                    if message["params"]["sessionId"].as_str() != Some(session.as_str()) {
+                        continue;
+                    }
+                    let update = &message["params"]["update"];
+                    match update["sessionUpdate"].as_str().unwrap_or("") {
+                        "agent_message_chunk" => {
+                            let child = !update["_meta"]["opencode/child-session"].is_null()
+                                && update["_meta"]["opencode/child-session"] != false;
+                            if child {
+                                continue;
+                            }
+                            if let Some(chunk) = update["content"]["text"].as_str() {
+                                let next_id = update.get("messageId").cloned();
+                                if !reply_text.is_empty()
+                                    && next_id.is_some()
+                                    && reply_message_id.is_some()
+                                    && next_id != reply_message_id
+                                {
+                                    let old = reply_text.trim().to_owned();
+                                    if !old.is_empty() {
+                                        emit(json!({"type":"progress","text":old}));
+                                    }
+                                    reply_text.clear();
+                                    reply_message_id = next_id.clone();
+                                }
+                                if reply_message_id.is_none() {
+                                    reply_message_id = next_id;
+                                }
+                                reply_text.push_str(chunk);
+                                emit(json!({"type":"status","text":"Writing"}));
+                            }
+                        }
+                        "agent_thought_chunk" => emit(json!({"type":"status","text":"Thinking"})),
+                        "tool_call" | "tool_call_update" => {
+                            if let Some(id) = update["toolCallId"].as_str() {
+                                if active_question.is_some()
+                                    && pending_call == id
+                                    && ["rawInput", "content", "locations", "title", "kind", "name"]
+                                        .iter()
+                                        .any(|k| update.get(*k).is_some())
+                                {
+                                    if let Some(q) = active_question.take() {
+                                        let _ = machine.answer(active_turn.unwrap(), q, false);
+                                    }
+                                    let _ = writeln!(
+                                        out,
+                                        "{}",
+                                        json!({"jsonrpc":"2.0","id":ask_id.take(),"result":{"outcome":{"outcome":"selected","optionId":reject_option.take()}}})
+                                    );
+                                    emit(json!({"type":"ask_closed","id":question_id.take()}));
+                                    refused = true;
+                                }
+                                let mut previous =
+                                    known_calls.get(id).cloned().unwrap_or_else(|| json!({}));
+                                if let (Some(dst), Some(src)) =
+                                    (previous.as_object_mut(), update.as_object())
+                                {
+                                    dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
+                                }
+                                known_calls.insert(id.to_owned(), previous);
+                            }
+                            emit(json!({"type":"status","text":"Running"}));
+                        }
+                        _ => {}
+                    }
+                } else if message.get("method").is_some() {
+                    if message.get("id").is_some() {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"Not available."}})
+                        );
+                    }
+                } else if message.get("id").and_then(Value::as_u64) == prompt_id {
+                    stopping = None;
+                    prompt_id = None;
+                    if let Some(rpc_id) = ask_id.take() {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":rpc_id,"result":{"outcome":{"outcome":"cancelled"}}})
+                        );
+                        let _ = out.flush();
+                        if let Some(id) = question_id.take() {
+                            emit(json!({"type":"ask_closed","id":id}));
+                        }
+                        allow_option = None;
+                        reject_option = None;
+                    }
+                    let text = if stopped {
+                        "Stopped.".to_owned()
+                    } else if refused {
+                        "You said no, so it stopped there.".to_owned()
+                    } else if message["result"]["stopReason"] == "end_turn"
+                        && !reply_text.trim().is_empty()
+                    {
+                        reply_text.trim().to_owned()
+                    } else if message["result"]["stopReason"] == "end_turn" {
+                        "Done.".to_owned()
+                    } else {
+                        "The agent stopped before completing the request.".to_owned()
+                    };
+                    emit(
+                        json!({"type":"reply","text":text,"failed":!stopped && !refused && message["result"]["stopReason"]!="end_turn"}),
+                    );
+                    if let Some(turn) = active_turn.take() {
+                        if machine.phase() == Phase::AwaitingApproval {
+                            let _ = machine.stop(turn);
+                        }
+                        let _ = machine.finish(turn);
+                    }
+                    active_question = None;
+                }
+            }
+        }
+    }
+    let _ = provider.kill();
+    let _ = provider.wait();
+}

@@ -1,5 +1,7 @@
 # Harnesses: who is behind the orb
 
+The Linux desktop now launches [the Rust server](../core/src/server.rs). [agents.rs](../core/src/agents.rs) connects ACP, Codex and the Claude SDK helper. The JS modules described below remain the reference for the contract tests.
+
 Orbit is the face and fastagent is the hands. A harness is a brain the person already has: Claude Code, Codex,
 OpenCode, Gemini CLI. Each is one file here, and all look the same from outside, so the server doesn't care which it is.
 

@@ -9,6 +9,7 @@ description = "Prototype: Orbit's orb and panel as one program, for more than on
 serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+orbit-core = { path = "../core" }
 gtk4 = "0.11"
 gtk4-layer-shell = "0.9"
 glib-unix = "0.22"

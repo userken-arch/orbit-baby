@@ -1,0 +1,243 @@
+//! Exercise the real child protocol with a fresh home. No provider credentials.
+use reqwest::blocking::{Client, Response};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+struct Server {
+    home: tempfile::TempDir,
+    child: Child,
+    url: String,
+    client: Client,
+}
+impl Server {
+    fn start(with_agent: bool) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        if with_agent {
+            let exe = bin.join("codex");
+            let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dev/fake-codex.mjs")
+                .canonicalize()
+                .unwrap();
+            fs::write(&exe, format!("#!/bin/sh\nexec node '{}'\n", src.display())).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = if with_agent {
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+        } else {
+            bin.display().to_string()
+        };
+        let mut child = Command::new(env!("CARGO_BIN_EXE_orbit-server"))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", path)
+            .env("XDG_RUNTIME_DIR", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.as_mut().unwrap(), "test-secret").unwrap();
+        let mut buf = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut buf)
+            .unwrap();
+        let url = buf
+            .trim()
+            .strip_prefix("orbit-baby on ")
+            .unwrap()
+            .to_owned();
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .unwrap();
+        Self {
+            home,
+            child,
+            url,
+            client,
+        }
+    }
+    fn post(&self, path: &str, b: Value) -> Response {
+        self.client
+            .post(format!("{}/api/{path}", self.url))
+            .header("x-orbit-token", "test-secret")
+            .json(&b)
+            .send()
+            .unwrap()
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+#[test]
+fn panel_without_node_rejects_foreign_requests_and_handles_missing_key() {
+    let s = Server::start(false);
+    let health = format!("{}/api/health", s.url);
+    assert_eq!(s.client.get(&health).send().unwrap().status(), 403);
+    for (h, v) in [
+        ("host", "localhost:1"),
+        ("origin", "https://other.example"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        assert_eq!(
+            s.client
+                .get(&health)
+                .header("x-orbit-token", "test-secret")
+                .header(h, v)
+                .send()
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    let v: Value = s
+        .client
+        .get(&health)
+        .header("x-orbit-token", "test-secret")
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(v["key"], false);
+    assert_eq!(v["harnesses"], json!([]));
+    assert_eq!(
+        s.post("ask", json!({"q":"hello"})).json::<Value>().unwrap()["code"],
+        "no_key"
+    );
+    assert_eq!(
+        s.post("brain", json!({"use":"gemini","folder":"../"}))
+            .status(),
+        400
+    );
+    assert!(!s.home.path().join(".config/orbit-baby/brain.json").exists());
+}
+#[test]
+fn agents_codex_private_folder_and_one_time_refusal() {
+    let s = Server::start(true);
+    assert_eq!(
+        s.post("brain", json!({"use":"codex","folder":"~"}))
+            .status(),
+        200
+    );
+    let path = s.home.path().join(".config/orbit-baby/brain.json");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let mut answered = false;
+    let mut reply = false;
+    for l in BufReader::new(s.post("ask", json!({"q":"command","act":true}))).lines() {
+        let v: Value = serde_json::from_str(&l.unwrap()).unwrap();
+        if v["type"] == "question" && v["question"].is_object() {
+            assert!(v["question"]["text"].as_str().unwrap().contains("build"));
+            let b = json!({"id":v["question"]["id"],"allow":false});
+            assert_eq!(s.post("task/answer", b.clone()).status(), 200);
+            assert_eq!(s.post("task/answer", b).status(), 409);
+            answered = true;
+        }
+        if v["type"] == "delta" {
+            reply = v["text"].as_str().unwrap().contains("decline");
+        }
+    }
+    assert!(answered && reply);
+}
+#[test]
+fn phone_cannot_enable_godmode() {
+    let s = Server::start(false);
+    let lines = s
+        .post("ask", json!({"q":"/godmode on","from":"phone"}))
+        .text()
+        .unwrap();
+    assert!(lines.contains("Only the desktop"));
+    assert!(!s
+        .home
+        .path()
+        .join(".config/orbit-baby/godmode.json")
+        .exists())
+}
+
+#[test]
+fn own_key_streams_with_no_node_on_path() {
+    use std::{io::Read, net::TcpListener, thread};
+    let model = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = model.local_addr().unwrap();
+    model.set_nonblocking(true).unwrap();
+    let worker = thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        for _ in 0..2 {
+            let mut socket = loop {
+                if let Ok((stream, _)) = model.accept() {
+                    break stream;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "No request to the model"
+                );
+                thread::sleep(Duration::from_millis(5));
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut len = 0;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some(v) = header.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse::<usize>().unwrap()
+                }
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            let payload = if request.starts_with("GET /v1/models") {
+                r#"{"data":[{"id":"local"}]}"#.to_string()
+            } else {
+                assert!(request.starts_with("POST /v1/chat/completions"));
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(v["stream"], true);
+                assert_eq!(
+                    v["messages"].as_array().unwrap().last().unwrap()["content"],
+                    "hello"
+                );
+                let delta = json!({"choices":[{"delta":{"content":"Hello from Rust"}}]});
+                format!("data: {delta}\n\ndata: [DONE]\n\n")
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            )
+            .unwrap();
+        }
+    });
+    let server = Server::start(false);
+    let res = server.post(
+        "model",
+        json!({"baseUrl":format!("http://{addr}/v1"),"model":"local"}),
+    );
+    assert_eq!(res.status(), 200);
+    let res = server
+        .post("ask", json!({"q":"hello","act":true}))
+        .text()
+        .unwrap();
+    let rows: Vec<Value> = res
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows[0]["text"], "Hello from Rust");
+    assert_eq!(rows[1]["type"], "done");
+    worker.join().unwrap();
+}
