@@ -109,7 +109,7 @@ export function createOwnRust({ provider, base, dir, hold, stray = () => {}, wat
       // The record holds what came before each step; what came after the last one was the model too. Not told by the server, so not here: tokens, and calls that ran nothing
       // because their arguments were broken or the tool doesn't exist. busy: the waits it announced, in whole seconds.
       return { ...end, what: end.undone === undefined ? 'answered' : /(^|not allowed\. )Stopped\.$/.test(end.undone) ? 'stopped' : 'failed', steps: steps.length - looks, bad: steps.filter((e) => !e.ok).length, think: sum('think') + last, act: sum('ms'), busy: waited,
-        errors: [...calls.filter((c) => !c.ok).map((c) => `${c.name}: ${wrong(c.text)}`), ...refused.map((q) => `not allowed: ${q.slice(0, 80)}`)] };
+        errors: [...calls.filter((c) => !c.ok).map((c) => `${c.name}: ${wrong(c.text)}`), ...steps.filter((e) => !e.ok && e.tool === 'Search').map(() => 'search: finds nothing in the benchmark'), ...refused.map((q) => `not allowed: ${q.slice(0, 80)}`)] };
     },
     close() { stop(); gate.close(); },
   };
