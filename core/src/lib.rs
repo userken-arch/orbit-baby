@@ -178,6 +178,7 @@ mod agents;
 mod config;
 mod hands;
 mod model;
+mod router;
 pub mod server;
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")

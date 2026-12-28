@@ -23,8 +23,16 @@ fn main() {
             }
         }
     });
-    orbit_core::acp::serve(cmd, tmp.path(), serde_json::json!([]), None, rx, |value| {
-        println!("{value}");
-        let _ = std::io::stdout().flush();
-    });
+    orbit_core::acp::serve(
+        cmd,
+        tmp.path(),
+        serde_json::json!([]),
+        None,
+        false,
+        rx,
+        |value| {
+            println!("{value}");
+            let _ = std::io::stdout().flush();
+        },
+    );
 }

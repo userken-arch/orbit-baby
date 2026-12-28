@@ -66,8 +66,9 @@ fn start(b: &Value, fresh: bool) -> Result<Session, String> {
             if agent == "copilot" {
                 cmd.arg("--stdio");
             }
+            let route = agent == "opencode" && config::var("ORBIT_ROUTER") != "off";
             thread::spawn(move || {
-                acp::serve(cmd, &dir, json!([spec]), resume, rx, move |m| {
+                acp::serve(cmd, &dir, json!([spec]), resume, route, rx, move |m| {
                     let _ = tx.send(m);
                 })
             });
@@ -151,9 +152,9 @@ pub fn turn(
     if result.is_err() {
         slot.take();
     }
-    result.map(|_| who.into())
+    result
 }
-fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<(), String> {
+fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, String> {
     let send = |v| s.send.send(v).map_err(|_| LOST.to_string());
     send(json!({"type":"say","text":q}))?;
     let mut stopped = None;
@@ -217,7 +218,7 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<(), String> {
                     return Err(text(&event, "text").into());
                 }
                 p.send(json!({"type":"delta","text":event["text"]}));
-                return Ok(());
+                return Ok(event["model"].as_str().unwrap_or(who).to_owned());
             }
             _ => {}
         }

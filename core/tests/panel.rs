@@ -19,6 +19,9 @@ impl Server {
         Self::with_search(with_agent, "")
     }
     fn with_search(with_agent: bool, search: &str) -> Self {
+        Self::configured(with_agent, search, "")
+    }
+    fn configured(with_agent: bool, search: &str, router: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -40,6 +43,7 @@ impl Server {
             .env_clear()
             .env("HOME", home.path())
             .env("ORBIT_BABY_SEARXNG_URL", search)
+            .env("ORBIT_ROUTER", router)
             .env("PATH", path)
             .env("XDG_RUNTIME_DIR", home.path())
             .stdin(Stdio::piped())
@@ -366,4 +370,124 @@ fn web_research_plans_searches_and_cites_in_order() {
     );
     assert!(body.contains("Local evidence [1] [2]"));
     worker.join().unwrap();
+}
+
+fn opencode(model: &str, scores: &[(&str, u64)]) -> Server {
+    with_router(Server::start(true), model, scores)
+}
+fn with_router(s: Server, model: &str, scores: &[(&str, u64)]) -> Server {
+    let exe = s.home.path().join("bin/opencode");
+    let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dev/fake-acp.mjs");
+    fs::write(&exe,format!("#!/bin/sh\nexport FAKE_LOG=\"$HOME/acp.log\" FAKE_MODE=models FAKE_MODEL='{model}'\nexec node '{}'\n",fake.display())).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = s.home.path().join(".local/state/orbit-baby");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("bench.jsonl")).unwrap();
+    for (name, ms) in scores {
+        writeln!(file, "{}", json!({"name":name,"ms":ms,"ok":true})).unwrap();
+    }
+    assert_eq!(
+        s.post("brain", json!({"use":"opencode","folder":"~"}))
+            .status(),
+        200
+    );
+    s
+}
+fn ask_open(s: &Server) -> (String, String) {
+    let reply = s
+        .post("ask", json!({"q":"hello","act":true}))
+        .text()
+        .unwrap();
+    (
+        reply,
+        fs::read_to_string(s.home.path().join("acp.log")).unwrap(),
+    )
+}
+#[test]
+fn opencode_routes_around_shared_quota() {
+    let s = opencode(
+        "opencode/a-free",
+        &[
+            ("opencode/a-free", 100),
+            ("opencode/b-free", 200),
+            ("nvidia/good", 300),
+            ("openrouter/paid", 1),
+        ],
+    );
+    let (reply, log) = ask_open(&s);
+    assert!(
+        reply.contains("Hello ✓") && reply.contains("reached its free limit"),
+        "{reply}"
+    );
+    assert_eq!(log.matches("session/prompt").count(), 2);
+    assert_eq!(log.matches("session/set_config_option").count(), 1);
+    assert!(log.contains("nvidia/good"));
+    let rests: Value = serde_json::from_slice(
+        &fs::read(s.home.path().join(".local/state/orbit-baby/router.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rests["opencode"]["why"], "limit");
+}
+#[test]
+fn opencode_never_replays_a_tool_or_switches_paid_models() {
+    for model in ["openrouter/paid", "ifm/partway"] {
+        let s = opencode(model, &[("ifm/partway", 1), ("nvidia/good", 300)]);
+        let (reply, log) = ask_open(&s);
+        assert_eq!(log.matches("session/prompt").count(), 1);
+        assert!(!log.contains("session/set_config_option"));
+        assert_eq!(
+            reply.contains("Hello ✓"),
+            model == "openrouter/paid",
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn opencode_no_alternative_reports_when_to_retry() {
+    let s = opencode("opencode/a-free", &[]);
+    let (reply, log) = ask_open(&s);
+    assert!(
+        reply.contains("No free model can answer now") && reply.contains("min."),
+        "{reply}"
+    );
+    assert_eq!(log.matches("session/prompt").count(), 1);
+}
+
+#[test]
+#[ignore = "exercises the real 30 second silence deadline"]
+fn opencode_cancels_silent_prompt_before_switching() {
+    let mut s = opencode(
+        "opencode/a-free",
+        &[("nvidia/hangs", 10), ("nvidia/good", 100)],
+    );
+    s.client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .unwrap();
+    let (reply, log) = ask_open(&s);
+    assert!(
+        reply.contains("Hello ✓") && reply.contains("didn't answer"),
+        "{reply}"
+    );
+    assert!(log.find("session/cancel").unwrap() < log.find("nvidia/good").unwrap());
+    assert_eq!(log.matches("session/prompt").count(), 2);
+}
+
+#[test]
+fn opencode_router_can_be_disabled() {
+    let s = with_router(
+        Server::configured(true, "", "off"),
+        "opencode/a-free",
+        &[("nvidia/good", 10)],
+    );
+    let (_, log) = ask_open(&s);
+    assert_eq!(log.matches("session/prompt").count(), 1);
+    assert!(!log.contains("session/set_config_option"));
+    assert!(!s
+        .home
+        .path()
+        .join(".local/state/orbit-baby/router.json")
+        .exists());
 }

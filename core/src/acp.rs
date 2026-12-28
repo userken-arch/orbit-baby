@@ -1,9 +1,10 @@
-use crate::{Phase, QuestionId, TurnId, TurnMachine};
+use crate::{router::Router, Phase, QuestionId, TurnId, TurnMachine};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::{Duration, Instant};
 
 pub(crate) fn visible(text: &str) -> String {
     text.chars()
@@ -150,6 +151,7 @@ pub fn serve(
     folder: &std::path::Path,
     servers: Value,
     resume: Option<String>,
+    route: bool,
     in_rx: Receiver<Value>,
     emit: impl Fn(Value),
 ) {
@@ -188,7 +190,7 @@ pub fn serve(
     let can_resume = init
         .pointer("/agentCapabilities/sessionCapabilities/resume")
         .is_some_and(Value::is_object);
-    let session = if let Some(id) = resume.filter(|_| can_load || can_resume) {
+    let (session, settings) = if let Some(id) = resume.filter(|_| can_load || can_resume) {
         rpc(
             &mut out,
             &rx,
@@ -200,7 +202,7 @@ pub fn serve(
             },
             json!({"cwd":cwd,"sessionId":id,"mcpServers":servers}),
         )
-        .map(|_| id)
+        .map(|v| (id, v))
     } else {
         rpc(
             &mut out,
@@ -209,7 +211,7 @@ pub fn serve(
             "session/new",
             json!({"cwd":cwd,"mcpServers":servers}),
         )
-        .and_then(|v| v["sessionId"].as_str().map(str::to_owned))
+        .map(|v| (crate::text(&v, "sessionId").to_owned(), v))
     }
     .unwrap_or_default();
     if session.is_empty() {
@@ -219,6 +221,13 @@ pub fn serve(
         return;
     }
     emit(json!({"type":"up","up":true,"session":session}));
+    let mut router = if route {
+        Router::new(&settings, crate::activity::state_dir())
+    } else {
+        None
+    };
+    let mut words = String::new();
+    let mut dispatch = false;
     let mut prompt_id: Option<u64> = None;
     let mut ask_id: Option<Value> = None;
     let mut pending_call = String::new();
@@ -238,6 +247,7 @@ pub fn serve(
     let mut question_seq = 0u64;
     let mut active = true;
     enum Input {
+        Dispatch,
         User(Value),
         Acp(Value),
         Closed,
@@ -247,10 +257,32 @@ pub fn serve(
             emit(json!({"type":"reply","text":"Stopped."}));
             break;
         }
+        if !stopped && prompt_id.is_some() {
+            if let Some(r) = router
+                .as_mut()
+                .filter(|r| r.deadline.is_some_and(|t| Instant::now() >= t))
+            {
+                if r.switching() || r.cancelling {
+                    emit(
+                        json!({"type":"reply","failed":true,"text":"OpenCode did not confirm the change or cancellation. No action was retried."}),
+                    );
+                    break;
+                }
+                // Wait for the old prompt to finish before a replacement can start.
+                r.cancelling = true;
+                r.deadline = Some(Instant::now() + Duration::from_secs(10));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}})
+                );
+            }
+        }
         // Poll both reader threads so a permission answer can arrive during a prompt.
         let input_event = match in_rx.try_recv() {
             Ok(v) => Some(Input::User(v)),
             Err(mpsc::TryRecvError::Disconnected) => Some(Input::Closed),
+            Err(mpsc::TryRecvError::Empty) if dispatch => Some(Input::Dispatch),
             Err(mpsc::TryRecvError::Empty) => match rx.try_recv() {
                 Ok(v) => Some(Input::Acp(v)),
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -268,13 +300,34 @@ pub fn serve(
             continue;
         };
         match input_event {
+            Input::Dispatch => {
+                dispatch = false;
+                let selection = router.as_mut().map_or(Ok(None), |r| r.select(&session));
+                let mut request = match selection {
+                    Err(note) => {
+                        emit(json!({"type":"reply","failed":true,"text":note}));
+                        break;
+                    }
+                    Ok(Some(change)) => change,
+                    Ok(None) => {
+                        json!({"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":words}]}})
+                    }
+                };
+                seq += 1;
+                prompt_id = Some(seq);
+                request["id"] = json!(seq);
+                request["jsonrpc"] = json!("2.0");
+                if writeln!(out, "{request}").is_err() || out.flush().is_err() {
+                    break;
+                }
+            }
             Input::Closed => {
                 active = false;
             }
             Input::User(message) => match message["type"].as_str() {
                 Some("say") => {
                     let text = message["text"].as_str().unwrap_or("").to_owned();
-                    let started = if !text.trim().is_empty() && prompt_id.is_none() {
+                    let started = if !text.trim().is_empty() && active_turn.is_none() {
                         machine.begin().ok()
                     } else {
                         None
@@ -283,18 +336,17 @@ pub fn serve(
                     emit(json!({"type":"accepted","accepted":accepted}));
                     if let Some(turn) = started {
                         active_turn = Some(turn);
-                        seq += 1;
-                        prompt_id = Some(seq);
+                        if let Some(r) = &mut router {
+                            r.begin();
+                        }
+                        words = text;
+                        dispatch = true;
                         refused = false;
                         stopped = false;
                         reply_text.clear();
                         known_calls.clear();
                         reply_message_id = None;
                         stopping = None;
-                        let id = seq;
-                        let request = json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":text}]}});
-                        let _ = writeln!(out, "{request}");
-                        let _ = out.flush();
                     }
                 }
                 Some("answer") => {
@@ -329,10 +381,14 @@ pub fn serve(
                     }
                 }
                 Some("stop") => {
-                    let valid = prompt_id.is_some();
+                    let valid = active_turn.is_some();
                     emit(json!({"type":"accepted","accepted":valid}));
                     if valid && !stopped {
                         stopped = true;
+                        if dispatch || router.as_ref().is_some_and(Router::switching) {
+                            emit(json!({"type":"reply","text":"Stopped."}));
+                            break;
+                        }
                         stopping =
                             Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                         if let Some(turn) = active_turn {
@@ -387,7 +443,8 @@ pub fn serve(
                     active = false;
                     continue;
                 }
-                if prompt_id.is_none() || stopped && message["method"].is_string() {
+                let switching = router.as_ref().is_some_and(Router::switching);
+                if prompt_id.is_none() || (stopped || switching) && message["method"].is_string() {
                     if message["method"].is_string() && message.get("id").is_some() {
                         let _ = writeln!(
                             out,
@@ -397,7 +454,28 @@ pub fn serve(
                     }
                     continue;
                 }
+                if let Some(r) = router.as_mut().filter(|r| r.switching()) {
+                    if message.get("method").is_none() && message["id"].as_u64() == prompt_id {
+                        match r.switched(&message) {
+                            Err(note) => {
+                                emit(json!({"type":"reply","failed":true,"text":note}));
+                                break;
+                            }
+                            Ok(Some(note)) => emit(json!({"type":"progress","text":note})),
+                            Ok(None) => {}
+                        }
+                        prompt_id = None;
+                        dispatch = true;
+                    }
+                    continue;
+                }
                 if message["method"] == "session/request_permission" {
+                    if let Some(r) = &mut router {
+                        r.acted = true;
+                        if !r.cancelling {
+                            r.deadline = None;
+                        }
+                    }
                     let incoming = &message["params"]["toolCall"];
                     let call_id = incoming["toolCallId"].as_str().unwrap_or("");
                     let mut merged = known_calls
@@ -498,6 +576,19 @@ pub fn serve(
                         continue;
                     }
                     let update = &message["params"]["update"];
+                    if let Some(r) = &mut router {
+                        if matches!(
+                            update["sessionUpdate"].as_str(),
+                            Some("tool_call" | "tool_call_update")
+                        ) {
+                            r.acted = true;
+                            if !r.cancelling {
+                                r.deadline = None;
+                            }
+                        } else if !r.acted && !r.cancelling {
+                            r.deadline = Some(Instant::now() + Duration::from_secs(75));
+                        }
+                    }
                     match update["sessionUpdate"].as_str().unwrap_or("") {
                         "agent_message_chunk" => {
                             let child = !update["_meta"]["opencode/child-session"].is_null()
@@ -583,6 +674,17 @@ pub fn serve(
                         allow_option = None;
                         reject_option = None;
                     }
+                    if !stopped
+                        && !refused
+                        && router
+                            .as_mut()
+                            .is_some_and(|r| r.retry(&message, !reply_text.trim().is_empty()))
+                    {
+                        reply_text.clear();
+                        reply_message_id = None;
+                        dispatch = true;
+                        continue;
+                    }
                     let text = if stopped {
                         "Stopped.".to_owned()
                     } else if refused {
@@ -596,9 +698,12 @@ pub fn serve(
                     } else {
                         "The agent stopped before completing the request.".to_owned()
                     };
-                    emit(
-                        json!({"type":"reply","text":text,"failed":!stopped && !refused && message["result"]["stopReason"]!="end_turn"}),
-                    );
+                    let mut reply = json!({"type":"reply","text":text,"failed":!stopped && !refused && message["result"]["stopReason"]!="end_turn"});
+                    if let Some(r) = &router {
+                        reply["model"] = json!(r.model);
+                    }
+                    words.clear();
+                    emit(reply);
                     if let Some(turn) = active_turn.take() {
                         if machine.phase() == Phase::AwaitingApproval {
                             let _ = machine.stop(turn);

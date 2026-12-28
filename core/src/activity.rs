@@ -1,14 +1,17 @@
 //! Only fixed categories and decisions go to disk. No command arguments or model text.
 use crate::*;
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
-fn file() -> PathBuf {
+pub(crate) fn state_dir() -> PathBuf {
     let state = config::var("XDG_STATE_HOME");
     (if state.is_empty() {
         PathBuf::from(config::var("HOME")).join(".local/state")
     } else {
         state.into()
     })
-    .join("orbit-baby/activity.jsonl")
+    .join("orbit-baby")
+}
+fn file() -> PathBuf {
+    state_dir().join("activity.jsonl")
 }
 pub fn record(who: &str, what: &str, by: &str) {
     let path = file();
