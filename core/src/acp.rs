@@ -601,7 +601,7 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
                         .or_else(|| call["rawInput"]["code"].as_str())
                         .unwrap_or_default();
                     if let Ok(text) = approval_text(call).and_then(|s| edits.show(folder, cmd, s)) {
-                        emit(json!({"type":"ask","id":id,"text":text}));
+                        emit(json!({"type":"ask","id":id,"text":text,"stepId":call_id}));
                     } else {
                         let _ = writeln!(
                             out,
@@ -697,6 +697,42 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
                                     (previous.as_object_mut(), update.as_object())
                                 {
                                     dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
+                                }
+                                let tool = previous["name"]
+                                    .as_str()
+                                    .or_else(|| previous["kind"].as_str())
+                                    .unwrap_or("");
+                                let command = crate::text(&previous["rawInput"], "command");
+                                let shell = command
+                                    .split_whitespace()
+                                    .next()
+                                    .and_then(|s| s.rsplit('/').next())
+                                    .is_some_and(|name| matches!(name, "fa" | "fastagent"));
+                                match previous["status"].as_str() {
+                                    Some("completed" | "failed" | "cancelled") => {
+                                        let failed = previous["status"] != "completed"
+                                            || previous["rawOutput"]["metadata"]["exit"]
+                                                .as_i64()
+                                                .is_some_and(|n| n != 0)
+                                            || previous["rawOutput"]["isError"] == true
+                                            || !previous["rawOutput"]["error"].is_null()
+                                            || previous["content"]
+                                                .as_array()
+                                                .into_iter()
+                                                .flatten()
+                                                .any(|v| {
+                                                    crate::text(&v["content"], "text")
+                                                        .trim_start()
+                                                        .starts_with("Error:")
+                                                });
+                                        emit(
+                                            json!({"type":"did","stepId":id,"tool":tool,"ok":!failed,"shell":shell}),
+                                        );
+                                    }
+                                    Some("in_progress") => emit(
+                                        json!({"type":"begin","stepId":id,"tool":tool,"shell":shell}),
+                                    ),
+                                    _ => {}
                                 }
                                 known_calls.insert(id.to_owned(), previous);
                             }

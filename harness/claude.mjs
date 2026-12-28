@@ -129,7 +129,7 @@ export function question(tool, input = {}, { blockedPath, cwd, scripts } = {}) {
 // trusted: also load the folder's own settings and CLAUDE.md. They can hold hooks, which run without asking, so it is for folders the person trusts.
 // handsOnly: for the benchmark. None of Claude Code's own tools, and nothing from the person's settings; the hook is what stops a tool that is there all the same.
 // hands.asks: Orbit shows fastagent's own questions, so Claude Code needn't ask a second time for the steps in ASKS_ITSELF. Off unless given.
-export function createClaude({ cwd, hands = null, resume, onMessage, onChange = () => {}, log = () => {}, trusted = false, auto = false, handsOnly = false, model, env = process.env, stopMs = 10_000,
+export function createClaude({ cwd, hands = null, resume, onMessage, onStep, onChange = () => {}, log = () => {}, trusted = false, auto = false, handsOnly = false, model, env = process.env, stopMs = 10_000,
   claude = findClaude({ env }), load = () => import('@anthropic-ai/claude-agent-sdk') }) {
   if (!isAbsolute(cwd || '') || !isDir(cwd)) throw new Error('Claude Code needs a folder to work in, and that one isn\'t there.');
   let scratch;
@@ -154,7 +154,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
   const asks = new Map(), inbox = []; let wake = null, shown = null;        // asks: in the order they came; the panel has room for one
 
   const reply = (text, failed = false) => { clearTimeout(timer); held = null; busy = stopping = false; onMessage({ type: 'reply', text, ...(failed ? { failed } : {}) }); };
-  function next() { if (shown || !asks.size) return; const [key, a] = asks.entries().next().value; shown = key; onMessage({ type: 'ask', id: key, text: a.text }); }
+  function next() { if (shown || !asks.size) return; const [key, a] = asks.entries().next().value; shown = key; onMessage({ type: 'ask', id: key, text: a.text, stepId: a.toolUseID }); }
   function settle(key, allow, tooLong) {
     const a = asks.get(key); if (!a) return false;
     asks.delete(key); a.answer(allow, tooLong); if (shown === key) { shown = null; onMessage({ type: 'ask_closed', id: key }); next(); }
@@ -178,7 +178,7 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
     return new Promise((ok) => {
       const key = randomUUID();
       const gone = () => settle(key, false);
-      asks.set(key, { text, answer: (allow, tooLong) => { signal?.removeEventListener('abort', gone); steps.answer(toolUseID); decided.set(toolUseID, allow === true ? 'you' : 'refused'); const file = WRITES.test(tool) && (input.file_path || input.notebook_path); if (allow === true && file) written.add(file); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: tooLong ? TOO_LONG : DENIED }); } });
+      asks.set(key, { text, toolUseID, answer: (allow, tooLong) => { signal?.removeEventListener('abort', gone); steps.answer(toolUseID); decided.set(toolUseID, allow === true ? 'you' : 'refused'); const file = WRITES.test(tool) && (input.file_path || input.notebook_path); if (allow === true && file) written.add(file); ok(allow === true ? { behavior: 'allow', updatedInput: frozen } : { behavior: 'deny', message: tooLong ? TOO_LONG : DENIED }); } });
       signal?.addEventListener('abort', gone, { once: true }); steps.ask(toolUseID);
       next();
     });
@@ -201,10 +201,10 @@ export function createClaude({ cwd, hands = null, resume, onMessage, onChange = 
       return;
     }
     if (m.type === 'system' && m.subtype === 'permission_denied') return void decided.set(m.tool_use_id, 'refused');
-    if (m.type === 'assistant') for (const b of m.message?.content || []) if (b.type === 'tool_use') { steps.begin(b.id); uses.set(b.id, { tool: b.name, what: b.name === 'Bash' ? `Running ${b.input?.command}` : doing(b.name, b.input) }); }      // the log keeps more of a command than the status shows
+    if (m.type === 'assistant') for (const b of m.message?.content || []) if (b.type === 'tool_use') { steps.begin(b.id); onStep?.(b.id, b.name); uses.set(b.id, { tool: b.name, what: b.name === 'Bash' ? `Running ${b.input?.command}` : doing(b.name, b.input) }); }      // the log keeps more of a command than the status shows
     if (m.type === 'user') for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
       if (b.type !== 'tool_result' || !uses.has(b.tool_use_id)) continue;
-      onMessage({ type: 'did', ...uses.get(b.tool_use_id), ...(b.is_error ? { ok: false, error: wrong(textIn(b.content)) } : { ok: true }), ...steps.end(b.tool_use_id), by: decided.get(b.tool_use_id) ?? (auto ? 'auto' : 'rule') }); uses.delete(b.tool_use_id); decided.delete(b.tool_use_id);
+      onMessage({ type: 'did', stepId: b.tool_use_id, ...uses.get(b.tool_use_id), ...(b.is_error ? { ok: false, error: wrong(textIn(b.content)) } : { ok: true }), ...steps.end(b.tool_use_id), by: decided.get(b.tool_use_id) ?? (auto ? 'auto' : 'rule') }); uses.delete(b.tool_use_id); decided.delete(b.tool_use_id);
     }
     if (m.type === 'assistant' && !m.parent_tool_use_id) {
       for (const b of m.message?.content || []) {

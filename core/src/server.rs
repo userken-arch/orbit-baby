@@ -42,6 +42,7 @@ struct App {
 }
 #[derive(Clone)]
 pub(crate) struct Panel {
+    pub activity: Arc<Mutex<activity::Turn>>,
     out: Output,
     remote: Option<Phone>,
     answer: Arc<Mutex<String>>,
@@ -78,18 +79,41 @@ impl Panel {
     pub fn step(&self, label: &str) {
         self.send(json!({"type":"step","label":label}))
     }
-    pub fn confirm(&self, who: &str, action: &str) -> bool {
-        self.review(who, action, || true)
+    pub fn trouble(&self, what: &'static str) {
+        let note = self.activity.lock().unwrap().trouble(what);
+        if let Some(note) = note {
+            self.step(note);
+        }
     }
-    pub fn review(&self, who: &str, action: &str, mut valid: impl FnMut() -> bool) -> bool {
+    pub fn completed(&self, id: &str, ok: bool) {
+        let note = self.activity.lock().unwrap().end(id, Some(ok));
+        if let Some(note) = note {
+            self.step(note);
+        }
+    }
+    pub fn confirm(&self, who: &str, action: &str) -> bool {
+        self.review(who, "hands", action, || true)
+    }
+    pub fn review(
+        &self,
+        who: &str,
+        step: &str,
+        action: &str,
+        mut valid: impl FnMut() -> bool,
+    ) -> bool {
         let chars: Vec<_> = action.chars().collect();
         if chars.is_empty() || chars.len() > 36000 {
             return false;
         }
         if config::god() && !self.stopped() && valid() {
-            activity::record(who, "Action approved", "god");
+            self.activity
+                .lock()
+                .unwrap()
+                .decision(step, "god", Duration::ZERO);
             return true;
         }
+        let began = std::time::Instant::now();
+        let mut reminded = false;
         let mut parts = chars.chunks(3600).peekable();
         while let Some(part) = parts.next() {
             if self.stopped() || !valid() {
@@ -110,6 +134,10 @@ impl Panel {
                 if self.stopped() || !valid() || std::time::Instant::now() > until {
                     break false;
                 }
+                if !reminded && began.elapsed() >= Duration::from_secs(20) {
+                    self.trouble("waiting");
+                    reminded = true;
+                }
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(b) => break b,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break false,
@@ -123,19 +151,18 @@ impl Panel {
                 }
             }
             self.send(json!({"type":"question","question":null}));
-            activity::record(
-                who,
-                if parts.peek().is_some() {
-                    "Approval page"
-                } else {
-                    "Action request"
-                },
-                if yes { "you" } else { "refused" },
-            );
             if !yes || self.stopped() || !valid() {
+                self.activity
+                    .lock()
+                    .unwrap()
+                    .decision(step, "refused", began.elapsed());
                 return false;
             }
         }
+        self.activity
+            .lock()
+            .unwrap()
+            .decision(step, "you", began.elapsed());
         true
     }
 }
@@ -238,6 +265,7 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
     thread::spawn(move || {
         let phone = b["from"] == "phone";
         let mut p = Panel {
+            activity: Arc::new(Mutex::new(activity::Turn::new("Orbit", false))),
             answer: Default::default(),
             remote: None,
             ended: Default::default(),
@@ -307,8 +335,15 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
             ));
         }
         let brain = config::read("brain.json");
-        let result = if b["act"] == true && config::AGENTS.iter().any(|(id, _)| brain["use"] == *id)
-        {
+        let agent = config::AGENTS
+            .iter()
+            .find(|(id, _)| b["act"] == true && brain["use"] == *id);
+        let result = if let Some((id, who)) = agent {
+            let auto = matches!(*id, "codex" | "claude")
+                && brain["autos"]
+                    .as_array()
+                    .is_some_and(|v| v.contains(&brain["use"]));
+            *p.activity.lock().unwrap() = activity::Turn::new(who, auto);
             agents::turn(
                 &mut a.agent.lock().unwrap(),
                 &p,
@@ -319,7 +354,12 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
         } else {
             model::run(&p, &b, &q, &prompt)
         };
-        if p.stopped() {
+        let stopped = p.stopped();
+        let summary = p.activity.lock().unwrap().finish(result.is_ok(), stopped);
+        if let Some(text) = summary {
+            p.send(json!({"type":"delta","text":text}));
+        }
+        if stopped {
             if phone {
                 p.send(json!({"type":"undone","message":"Stopped."}));
             }

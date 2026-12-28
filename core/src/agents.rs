@@ -193,9 +193,14 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
     send(json!({"type":"say","text":q}))?;
     let mut stopped = None;
     let mut last = Instant::now();
+    let mut quiet = false;
     let mut refusals = 0;
     let mut pending = std::collections::VecDeque::new();
     loop {
+        if !quiet && last.elapsed() >= Duration::from_secs(30) {
+            p.trouble("quiet");
+            quiet = true;
+        }
         if stopped.is_none() && p.stopped() {
             send(json!({"type":"stop"}))?;
             stopped = Some(Instant::now())
@@ -215,7 +220,28 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
             }
         };
         last = Instant::now();
+        quiet = false;
+        let step = format!("agent:{}", text(&event, "stepId"));
         match text(&event, "type") {
+            "begin" | "did" => {
+                let mut log = p.activity.lock().unwrap();
+                log.begin(&step, text(&event, "tool"));
+                if let Some(by) = match text(&event, "by") {
+                    "refused" => Some("refused"),
+                    "rule" => Some("rule"),
+                    "auto" => Some("auto"),
+                    _ => None,
+                } {
+                    log.decision(&step, by, Duration::ZERO);
+                }
+                drop(log);
+                if event["shell"] == true {
+                    p.trouble("shell");
+                }
+                if event["type"] == "did" {
+                    p.completed(&step, event["ok"] == true);
+                }
+            }
             "up" if event["up"] == false => return Err(LOST.into()),
             "status" | "progress" => p.step(text(&event, "text")),
             "ask" => {
@@ -231,7 +257,7 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
                 // Progress for another step does not withdraw this question.
                 // A matching close, final reply or connection loss does.
                 let mut withdrawn = false;
-                let allow = p.review(who, &label, || loop {
+                let allow = p.review(who, &step, &label, || loop {
                     match s.recv.try_recv() {
                         Ok(v) => {
                             if matches!(text(&v, "type"), "status" | "progress" | "accepted") {
@@ -248,6 +274,7 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
                         Err(mpsc::TryRecvError::Disconnected) => return false,
                     }
                 });
+                last = Instant::now();
                 if withdrawn {
                     continue;
                 }

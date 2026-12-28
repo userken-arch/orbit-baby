@@ -231,7 +231,7 @@ pub fn serve(
                 )?;
                 continue;
             };
-            send(json!({"type":"ask","id":qid,"text":label}))?;
+            send(json!({"type":"ask","id":qid,"text":label,"stepId":p["itemId"]}))?;
             pending = Some(Approval {
                 id: qid,
                 rpc: m["id"].clone(),
@@ -243,10 +243,35 @@ pub fn serve(
         if p["threadId"] != id || turn.is_empty() {
             continue;
         }
-        if matches!(kind, "item/started" | "item/completed")
-            && p["turnId"] == turn
-            && item["id"].is_string()
-        {
+        // Some peers omit turnId on completion. Only accept the ending of
+        // an item we saw start in this thread and this turn.
+        let item_id = text(item, "id");
+        let current = p["turnId"] == turn
+            || (kind == "item/completed"
+                && p["turnId"].is_null()
+                && items
+                    .get(item_id)
+                    .is_some_and(|old| old["type"] == item["type"]));
+        if matches!(kind, "item/started" | "item/completed") && current && !item_id.is_empty() {
+            if kind == "item/completed" {
+                items.remove(item_id);
+            }
+            if matches!(
+                text(item, "type"),
+                "commandExecution"
+                    | "fileChange"
+                    | "mcpToolCall"
+                    | "webSearch"
+                    | "collabAgentToolCall"
+            ) {
+                let ok = !matches!(text(item, "status"), "failed" | "declined" | "cancelled")
+                    && !item["exitCode"].as_i64().is_some_and(|c| c != 0)
+                    && item["error"].is_null()
+                    && item["result"]["isError"] != true;
+                send(
+                    json!({"type":if kind=="item/started"{"begin"}else{"did"},"tool":item["type"],"stepId":item["id"],"ok":ok}),
+                )?;
+            }
             if pending
                 .as_ref()
                 .is_some_and(|q| q.params["itemId"] == item["id"])

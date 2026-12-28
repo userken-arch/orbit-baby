@@ -144,7 +144,13 @@ impl Hands {
             }
         }
     }
-    pub fn call(&mut self, p: &Panel, name: &str, mut args: Value) -> Result<Value, String> {
+    pub fn call(&mut self, p: &Panel, name: &str, args: Value) -> Result<Value, String> {
+        p.activity.lock().unwrap().begin("hands", name);
+        let result = self.guarded(p, name, args);
+        p.completed("hands", result.as_ref().is_ok_and(|v| v["isError"] != true));
+        result
+    }
+    fn guarded(&mut self, p: &Panel, name: &str, mut args: Value) -> Result<Value, String> {
         if !self.tools.iter().any(|t| t["name"] == name) || !args.is_object() {
             return Err("Unknown tool or invalid input.".into());
         }

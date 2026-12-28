@@ -11,12 +11,17 @@ function changed(up) {
 }
 function forward(message) {
   if (!agent?.up && message.type === 'status') { failure = message.text; return; }
+  if (message.type === 'did') {
+    const { stepId, tool, ok, by } = message;
+    return send({ type: 'did', stepId, tool, ok, by });
+  }
   send(message.type === 'reply' ? { ...message, session: agent?.id } : message);
 }
 input.on('line', line => {
   const message = JSON.parse(line);
   if (!agent) {
     agent = createClaude({ ...message, resume: message.resume ?? undefined,
+      onStep: (stepId, tool) => send({ type: 'begin', stepId, tool }),
       onMessage: forward, onChange: changed });
   } else if (message.type === 'say') {
     if (!agent.say(message.text)) send({ type: 'reply', failed: true, text: 'Claude could not take that message.' });

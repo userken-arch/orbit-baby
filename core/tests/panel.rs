@@ -820,3 +820,97 @@ read more"#,
         json!({"agent":"claude","id":"late-session","folder":s.home.path()})
     );
 }
+
+fn activity(s: &Server) -> Vec<Value> {
+    let file = s.home.path().join(".local/state/orbit-baby/activity.jsonl");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn codex_records_steps_failures_and_a_turn_without_command_output() {
+    let s = Server::start(true);
+    fixture_agent(&s, "codex", "default");
+    turn(&s, "ran", |_| false);
+    let entries = activity(&s);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["ok"], true);
+    assert_eq!(entries[1]["ok"], false);
+    assert_eq!(entries[2]["kind"], "turn");
+    assert_eq!(entries[2]["steps"], 2);
+    assert_eq!(entries[2]["bad"], 1);
+    for row in &entries {
+        assert_eq!(row["agent"], "Codex");
+        assert_eq!(row["turn"], entries[0]["turn"]);
+        assert!(row["ms"].is_number());
+    }
+    let log = json!(entries).to_string();
+    assert!(!log.contains("make") && !log.contains("no such file"));
+    let events = turn(&s, "/log", |_| false);
+    assert!(events.iter().any(|e| text_in(e).contains("failed")));
+}
+
+#[test]
+fn acp_activity_tracks_wait_time_unfinished_work_and_safe_categories() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    let events = turn(&s, "steps", |_| {
+        std::thread::sleep(Duration::from_millis(50));
+        true
+    });
+    let entries = activity(&s);
+    let steps: Vec<_> = entries.iter().filter(|e| e["kind"].is_null()).collect();
+    assert_eq!(steps.len(), 6);
+    assert_eq!(steps[0]["ok"], true);
+    assert_eq!(steps[1]["ok"], false);
+    assert_eq!(steps[2]["ok"], false);
+    assert_eq!(steps[3]["ok"], false);
+    assert_eq!(steps[4]["by"], "you");
+    assert!(steps[4]["waited"].as_u64().unwrap() >= 40);
+    assert_eq!(steps[5]["error"], "not finished");
+    assert_eq!(entries.last().unwrap()["bad"], 4);
+    assert!(entries
+        .iter()
+        .any(|e| e["kind"] == "trouble" && e["what"] == "shell"));
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "step" && e["label"].as_str().unwrap().contains("shell")));
+    let log = json!(entries).to_string();
+    for private in [
+        "secret words",
+        "diary",
+        "Bank",
+        "your statement",
+        "tab of its own",
+        "sleep 999",
+        "ls\"",
+        "sess_1",
+    ] {
+        assert!(!log.contains(private));
+    }
+}
+
+#[test]
+fn auto_shows_a_step_summary_and_does_not_change_other_agents() {
+    let s = Server::start(true);
+    fixture_agent(&s, "codex", "default");
+    assert_eq!(
+        s.post("brain", json!({"use":"codex","folder":"~","auto":true}))
+            .status(),
+        200
+    );
+    let events = turn(&s, "ran", |_| false);
+    assert!(events
+        .iter()
+        .any(|e| text_in(e).contains("2 steps") && text_in(e).contains("/log")));
+    let entries = activity(&s);
+    assert_eq!(entries[0]["mode"], "auto");
+    assert_eq!(entries[0]["by"], "auto");
+    fixture_agent(&s, "gemini", "load");
+    turn(&s, "hello", |_| false);
+    assert_eq!(activity(&s).last().unwrap()["mode"], "ask");
+}
