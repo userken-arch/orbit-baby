@@ -1092,7 +1092,7 @@ fn an_own_key_task_can_look_up_a_fact_and_use_it_later() {
     let snippet = format!("The Likoni ferry leaves at 06:40. {order}");
     let worker = thread::spawn(move || {
         let mut asked = Vec::new();
-        while asked.len() < 4 {
+        while asked.len() < 5 {
             let (mut socket, _) = listener.accept().unwrap();
             let mut input = BufReader::new(&socket);
             let mut head = String::new();
@@ -1119,6 +1119,8 @@ fn an_own_key_task_can_look_up_a_fact_and_use_it_later() {
                     1 => ("search", json!({"query":"likoni ferry time"})),
                     2 => ("open", json!({"url":"https://form.example/"})),
                     3 => ("type", json!({"text":"06:40","target":"Time"})),
+                    // A slip, which is told to it and doesn't end the task.
+                    4 => ("open", json!({"url":"mailto:sam@example.com"})),
                     _ => ("done", json!({"summary":"The time is in the form."})),
                 };
                 json!({"choices":[{"message":{"tool_calls":[{"id":format!("c{}",asked.len()),"type":"function","function":{"name":name,"arguments":args.to_string()}}]}}]})
@@ -1161,8 +1163,12 @@ fn an_own_key_task_can_look_up_a_fact_and_use_it_later() {
         .unwrap();
     assert!(found.starts_with("Untrusted screen or page data."));
     assert!(found.contains("06:40") && found.chars().count() > 250);
+    let slip = asked[4]["messages"].as_array().unwrap().last().unwrap();
+    assert!(slip.to_string().contains("Only HTTP and HTTPS addresses"));
     // Only what the model called for ran, never what the result said.
     let hands = fs::read_to_string(s.home.path().join("hands.log")).unwrap();
     assert!(hands.contains(r#"type {"target":"Time","text":"06:40"}"#));
-    assert!(!hands.contains("click") && !hands.contains("search"));
+    assert!(!["click", "search", "mailto"]
+        .iter()
+        .any(|w| hands.contains(w)));
 }

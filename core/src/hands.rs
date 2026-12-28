@@ -182,25 +182,26 @@ impl Hands {
             return Err("Unknown tool or invalid input.".into());
         }
         let mut files = Vec::new();
-        if name == "fill_form" {
-            for field in args["fields"].as_array_mut().ok_or("Missing fields")? {
-                if field["files"].is_null() {
-                    continue;
-                }
-                for f in field["files"].as_array_mut().ok_or("Invalid file list")? {
-                    let path = PathBuf::from(f.as_str().ok_or("Missing file path")?);
-                    if !path.is_absolute() || !path.is_file() {
-                        return Err("Expected an absolute path to a file.".into());
-                    }
-                    let real = path
-                        .canonicalize()
-                        .map_err(|_| "Cannot resolve that path.")?;
-                    *f = json!(real.to_str().ok_or("Cannot show this file name.")?);
-                    files.push(real);
-                }
+        let checked = guard(name, &mut args).and_then(|question| {
+            if name == "fill_form" {
+                files = real_files(&mut args)?;
             }
-        }
-        let question = guard(name, &mut args)?;
+            // The question shows the files as they are, not the links to them.
+            Ok(question.map(|q| {
+                if files.is_empty() {
+                    q
+                } else {
+                    may_i(name, &args)
+                }
+            }))
+        });
+        let question = match checked {
+            Ok(question) => question,
+            Err(No::Stop(why)) => return Err(why),
+            Err(No::Slip(why)) => {
+                return Ok(json!({"isError":true,"content":[{"type":"text","text":why}]}))
+            }
+        };
         let page = if !files.is_empty() {
             Some(self.page(p)?)
         } else {
@@ -275,18 +276,71 @@ impl Hands {
         Ok(parsed.into())
     }
 }
-fn guard(name: &str, args: &mut Value) -> Result<Option<String>, String> {
+fn may_i(name: &str, args: &Value) -> String {
+    format!("May I use {name}?\n{args}")
+}
+/// Replaces each file by the one it leads to, and returns them.
+fn real_files(args: &mut Value) -> Result<Vec<PathBuf>, No> {
+    let mut files = Vec::new();
+    for field in args["fields"].as_array_mut().into_iter().flatten() {
+        if field["files"].is_null() {
+            continue;
+        }
+        for f in field["files"].as_array_mut().into_iter().flatten() {
+            let path = PathBuf::from(f.as_str().unwrap_or_default());
+            if !path.is_absolute() || !path.is_file() {
+                return Err(slip("Expected an absolute path to a file."));
+            }
+            let real = path
+                .canonicalize()
+                .map_err(|_| slip("Cannot resolve that path."))?;
+            let shown = real
+                .to_str()
+                .filter(|s| acp::visible(s) == *s)
+                .ok_or_else(|| stop("Cannot show this file name."))?;
+            *f = json!(shown);
+            files.push(real);
+        }
+    }
+    Ok(files)
+}
+/// A script, or something on this computer or in the browser itself, however it is spaced.
+fn is_local(text: &str) -> bool {
+    let t = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_lowercase();
+    [
+        "javascript:",
+        "file:",
+        "vbscript:",
+        "data:",
+        "view-source:",
+        "chrome:",
+        "chrome-untrusted:",
+        "edge:",
+        "brave:",
+        "about:",
+    ]
+    .iter()
+    .any(|s| t.starts_with(s))
+}
+fn guard(name: &str, args: &mut Value) -> Result<Option<String>, No> {
     static HIDDEN: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").unwrap());
     if HIDDEN.is_match(&args.to_string()) || acp::visible(name) != name {
-        return Err("Cannot show this action clearly.".into());
+        return Err(stop("Cannot show this action clearly."));
     }
     match name {
         "open" => {
             let raw = text(args, "url").trim();
             let bad = "Only HTTP and HTTPS addresses can be opened.";
-            if raw.is_empty() || raw.chars().any(char::is_control) {
-                return Err(bad.into());
+            if raw.is_empty() {
+                return Err(slip("Give the address to open."));
+            }
+            if raw.chars().any(char::is_control) || is_local(raw) {
+                return Err(stop(bad));
             }
             let url = if raw.starts_with("localhost:")
                 || regex::Regex::new(r"^[\w.-]+\.\w+:\d+")
@@ -299,57 +353,45 @@ fn guard(name: &str, args: &mut Value) -> Result<Option<String>, String> {
             } else {
                 format!("https://{raw}")
             };
-            let u = reqwest::Url::parse(&url).map_err(|_| bad)?;
+            let u = reqwest::Url::parse(&url).map_err(|_| slip(bad))?;
             if !matches!(u.scheme(), "http" | "https") || u.host().is_none() {
-                return Err(bad.into());
+                return Err(slip(bad));
             }
             // "https://bank.example@other.example" goes to the second one.
             if !u.username().is_empty() || u.password().is_some() {
-                return Err("Leave the name and password out of the address.".into());
+                return Err(stop("Leave the name and password out of the address."));
             }
             args["url"] = json!(u.as_str());
             return Ok(Some(format!("May I open this address?\n{u}\n{args}")));
         }
         "fill_form" => {
-            for field in args["fields"].as_array().ok_or("Missing fields.")? {
+            for field in args["fields"]
+                .as_array()
+                .ok_or_else(|| slip("Give the fields to fill in."))?
+            {
                 if field["files"].is_null() {
                     continue;
                 }
-                let files = field["files"].as_array().ok_or("Invalid file list.")?;
+                let files = field["files"]
+                    .as_array()
+                    .ok_or_else(|| slip("Give the files as a list of paths."))?;
                 if files.is_empty()
                     || files.iter().any(|f| {
                         !f.as_str()
                             .is_some_and(|s| !s.is_empty() && acp::visible(s) == s)
                     })
                 {
-                    return Err("Give one or more file paths that can be shown whole.".into());
+                    return Err(stop("Give one or more file paths that can be shown whole."));
                 }
             }
         }
         "type" => {
-            let raw = args["text"].as_str().ok_or("Give the text to type.")?;
+            let raw = args["text"]
+                .as_str()
+                .ok_or_else(|| slip("Give the text to type."))?;
             for line in std::iter::once(raw).chain(raw.split(['\r', '\n'])) {
-                let t = line
-                    .chars()
-                    .filter(|c| !c.is_whitespace() && !c.is_control())
-                    .collect::<String>()
-                    .to_lowercase();
-                if [
-                    "javascript:",
-                    "file:",
-                    "vbscript:",
-                    "data:",
-                    "view-source:",
-                    "chrome:",
-                    "chrome-untrusted:",
-                    "edge:",
-                    "brave:",
-                    "about:",
-                ]
-                .iter()
-                .any(|s| t.starts_with(s))
-                {
-                    return Err("Typing a script or local address is blocked.".into());
+                if is_local(line) {
+                    return Err(stop("Typing a script or local address is blocked."));
                 }
             }
             if args["app"].is_null() {
@@ -360,7 +402,7 @@ fn guard(name: &str, args: &mut Value) -> Result<Option<String>, String> {
         "windows" if args.get("launch").is_none() => return Ok(None),
         _ => {}
     }
-    Ok(Some(format!("May I use {name}?\n{args}")))
+    Ok(Some(may_i(name, args)))
 }
 #[test]
 fn guard_rejects_scripts() {
@@ -376,6 +418,21 @@ fn guard_rejects_scripts() {
     assert!(guard("open", &mut json!({"url":"example.org"}))
         .unwrap()
         .is_some());
+}
+
+/// Why a call was not passed on. Nothing ran in either case.
+#[derive(Debug, PartialEq)]
+enum No {
+    /// A mistake in the arguments: the model is told, and can do better.
+    Slip(String),
+    /// It could deceive the person or reach this computer: the task ends.
+    Stop(String),
+}
+fn slip(why: &str) -> No {
+    No::Slip(format!("{why} Nothing ran."))
+}
+fn stop(why: &str) -> No {
+    No::Stop(why.into())
 }
 
 const PHONE_SHOT: &str = "send_screenshot_to_phone";
@@ -399,7 +456,9 @@ impl Hands {
         };
         // Apply the usual displayability checks before showing the destination.
         let mut args = args;
-        guard("screenshot", &mut args)?;
+        guard("screenshot", &mut args).map_err(|no| match no {
+            No::Slip(why) | No::Stop(why) => why,
+        })?;
         let target = args["app"].as_str().unwrap_or("the whole screen");
         if p.stopped()
             || !p.confirm(
@@ -570,4 +629,32 @@ fn guard_rejects_hidden_schemes_and_unreviewable_files() {
     ] {
         assert!(guard("fill_form", &mut args.clone()).is_err());
     }
+}
+
+#[test]
+fn a_mistake_goes_back_to_the_model_and_a_trick_ends_the_task() {
+    for (name, args) in [
+        ("open", json!({"url":"mailto:sam@example.com"})),
+        ("open", json!({})),
+        ("open", json!({"url":"https://"})),
+        ("type", json!({"target":3})),
+        ("fill_form", json!({})),
+        ("fill_form", json!({"fields":[{"files":"/tmp/a"}]})),
+    ] {
+        let said = guard(name, &mut args.clone());
+        assert!(matches!(said, Err(No::Slip(_))), "{name} {args}: {said:?}");
+    }
+    for (name, args) in [
+        ("open", json!({"url":"javascript:alert(1)"})),
+        ("open", json!({"url":"file:///etc/passwd"})),
+        ("open", json!({"url":"https://bank.example@other.example/"})),
+        ("open", json!({"url":"https://a.example/\u{202e}"})),
+        ("type", json!({"text":"java\tscript:alert(1)"})),
+        ("fill_form", json!({"fields":[{"files":["/tmp/a\nb"]}]})),
+    ] {
+        let said = guard(name, &mut args.clone());
+        assert!(matches!(said, Err(No::Stop(_))), "{name} {args}: {said:?}");
+    }
+    let mut fields = json!({"fields":[{"files":["/no/such/file"]}]});
+    assert!(matches!(real_files(&mut fields), Err(No::Slip(_))));
 }
