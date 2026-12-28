@@ -43,21 +43,34 @@ pub fn record(who: &str, what: &str, by: &str) {
 }
 pub fn recent() -> String {
     let mut out = Vec::new();
-    if let Ok(s) = fs::read_to_string(file()) {
-        for line in s.lines().rev().take(20) {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
-                out.push(format!(
-                    "- {} · {} · {}",
-                    text(&v, "agent"),
-                    text(&v, "by"),
-                    text(&v, "what")
-                ));
+    let path = file();
+    // Count actual steps, even when a rotation split the last twenty across files.
+    'files: for source in [&path, &path.with_extension("jsonl.1")] {
+        let Ok(bytes) = fs::read(source) else {
+            continue;
+        };
+        for line in bytes.rsplit(|b| *b == b'\n') {
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if !v["kind"].is_null() || !v["what"].is_string() {
+                continue;
+            }
+            out.push(format!(
+                "- {} · {} · {}",
+                text(&v, "agent"),
+                text(&v, "by"),
+                text(&v, "what")
+            ));
+            if out.len() == 20 {
+                break 'files;
             }
         }
     }
     if out.is_empty() {
         "Nothing has been logged yet.".into()
     } else {
+        out.reverse();
         out.join("\n")
     }
 }

@@ -241,3 +241,37 @@ fn own_key_streams_with_no_node_on_path() {
     assert_eq!(rows[1]["type"], "done");
     worker.join().unwrap();
 }
+
+#[test]
+fn log_shows_last_twenty_valid_steps_across_rotation() {
+    let s = Server::start(false);
+    let dir = s.home.path().join(".local/state/orbit-baby");
+    fs::create_dir_all(&dir).unwrap();
+    let step = |i| {
+        format!(
+            "{}\n",
+            json!({"agent":"Orbit","by":"you","what":format!("step {i}")})
+        )
+    };
+    fs::write(
+        dir.join("activity.jsonl.1"),
+        (0..5).map(step).collect::<String>(),
+    )
+    .unwrap();
+    let mut current = (5..22).map(step).collect::<String>();
+    current.push_str("broken\nnull\n{\"kind\":\"turn\",\"what\":\"summary\"}\n");
+    fs::write(dir.join("activity.jsonl"), current).unwrap();
+
+    let response = s.post("ask", json!({"q":"/log"})).text().unwrap();
+    let first: Value = serde_json::from_str(response.lines().next().unwrap()).unwrap();
+    let steps: Vec<_> = first["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(|line| line.rsplit(" · ").next().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        (2..22).map(|i| format!("step {i}")).collect::<Vec<_>>()
+    );
+}
