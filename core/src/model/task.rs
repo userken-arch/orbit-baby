@@ -5,6 +5,9 @@ use super::{
 use std::time::Instant;
 
 const SEARCH: &str = "search";
+/// Its text stands in the model's own call, which is never shortened. So the
+/// facts of earlier pages last to the end of the task, and nowhere longer.
+const NOTE: &str = "note";
 
 struct Call {
     id: String,
@@ -162,9 +165,18 @@ pub(super) fn run(
             "query",
             "Search the web for a fact or an address the task needs. Returns titles, addresses and short texts. Never put private details in the query.",
         ),
+        (
+            NOTE,
+            "text",
+            "Keep facts from this page that a later step needs, such as names and prices. Earlier pages are cut short. Changes nothing on the screen.",
+        ),
     ] {
+        // Claude keeps every page whole, so it needs no notes.
+        if name == NOTE && model.anthropic {
+            continue;
+        }
         // fastagent's own tool of that name comes first.
-        if name == SEARCH && h.tools.iter().any(|t| t["name"] == name) {
+        if matches!(name, SEARCH | NOTE) && h.tools.iter().any(|t| t["name"] == name) {
             continue;
         }
         tools.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":{(key):{"type":"string"}},"required":[key]}}));
@@ -257,6 +269,12 @@ pub(super) fn run(
                 )
             } else {
                 search(p, text(&args, "query"))
+            }
+        } else if name == NOTE && !model.anthropic && !h.tools.iter().any(|t| t["name"] == name) {
+            if text(&args, "text").trim().is_empty() {
+                feedback("Give the text to keep. Nothing was kept.")
+            } else {
+                json!({"content":[{"type":"text","text":"Kept. Go on with the task."}]})
             }
         } else if !h.tools.iter().any(|t| t["name"] == name) {
             feedback("Unknown tool. Choose one of the listed tools. Nothing ran.")

@@ -1172,3 +1172,80 @@ fn an_own_key_task_can_look_up_a_fact_and_use_it_later() {
         .iter()
         .any(|w| hands.contains(w)));
 }
+
+/// Answers each request for the next step with the next of these calls, and returns what the model was sent.
+fn scripted(calls: Vec<(&'static str, Value)>) -> (String, std::thread::JoinHandle<Vec<Value>>) {
+    use std::{io::Read, net::TcpListener};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let worker = std::thread::spawn(move || {
+        let mut asked: Vec<Value> = Vec::new();
+        while asked.len() < calls.len() {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(&socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(input.read_line(&mut head).unwrap() > 0)
+            }
+            let n = head
+                .to_lowercase()
+                .lines()
+                .find_map(|h| h.strip_prefix("content-length: ").map(str::to_owned))
+                .map_or(0, |n| n.parse().unwrap());
+            let mut data = vec![0; n];
+            input.read_exact(&mut data).unwrap();
+            let reply = if head.starts_with("GET /v1/models") {
+                json!({"data":[{"id":"fixture"}]})
+            } else {
+                let (name, args) = &calls[asked.len()];
+                asked.push(serde_json::from_slice(&data).unwrap());
+                json!({"choices":[{"message":{"tool_calls":[{"id":format!("c{}",asked.len()),"type":"function","function":{"name":name,"arguments":args.to_string()}}]}}]})
+            }
+            .to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+        asked
+    });
+    (format!("http://{addr}/v1"), worker)
+}
+
+#[test]
+fn an_own_key_task_keeps_its_notes_when_older_pages_are_cut() {
+    let fact = format!("Bahari Supplies: $54. {}", "Free delivery. ".repeat(20));
+    let (base, worker) = scripted(vec![
+        ("open", json!({"url":"https://one.example/"})),
+        ("note", json!({"text":fact})),
+        ("note", json!({"text":" "})),
+        ("open", json!({"url":"https://two.example/"})),
+        ("open", json!({"url":"https://three.example/"})),
+        ("done", json!({"summary":"Bahari is cheapest."})),
+    ]);
+    let s = Server::start(true);
+    let model = json!({"baseUrl":base,"model":"fixture"});
+    assert_eq!(s.post("model", model).status(), 200);
+    let events = turn(&s, "open the three shops and find the cheapest", |_| true);
+    let asked = worker.join().unwrap();
+
+    assert!(events.iter().any(|e| e["text"] == "Bahari is cheapest."));
+    assert!(asked[2]["messages"].to_string().contains("Kept."));
+    assert!(asked[3]["messages"]
+        .to_string()
+        .contains("Nothing was kept"));
+    // Whole at the last step, once, and in the model's own call: it is no instruction of Orbit's.
+    let last = asked[5]["messages"].as_array().unwrap();
+    let holding: Vec<_> = last
+        .iter()
+        .filter(|m| m.to_string().contains("$54"))
+        .collect();
+    assert_eq!(holding.len(), 1);
+    assert_eq!(holding[0]["role"], "assistant");
+    assert!(holding[0].to_string().contains(fact.trim()));
+    // Notes never reach fastagent.
+    let hands = fs::read_to_string(s.home.path().join("hands.log")).unwrap();
+    assert!(!hands.contains("note") && !hands.contains("Bahari"));
+}
