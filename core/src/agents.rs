@@ -76,6 +76,7 @@ fn start(b: &Value, fresh: bool, p: &Panel) -> Result<Session, String> {
             if agent == "copilot" {
                 cmd.arg("--stdio");
             }
+            let used = bridge.used.clone();
             let route = agent == "opencode" && config::var("ORBIT_ROUTER") != "off";
             thread::spawn(move || {
                 acp::serve(
@@ -85,6 +86,7 @@ fn start(b: &Value, fresh: bool, p: &Panel) -> Result<Session, String> {
                         servers: json!([spec]),
                         resume,
                         route,
+                        used,
                         timeout: Duration::from_secs(20),
                     },
                     rx,
@@ -180,7 +182,13 @@ pub fn turn(
         return Err("Stopped.".into());
     }
     let s = slot.as_mut().unwrap();
-    *s.bridge.current.lock().unwrap() = Some(p.clone());
+    {
+        let mut current = s.bridge.current.lock().unwrap();
+        s.bridge
+            .used
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        *current = Some(p.clone());
+    }
     let result = drive(s, p, q, who);
     s.bridge.current.lock().unwrap().take();
     if result.is_err() {
@@ -194,14 +202,20 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
     let mut stopped = None;
     let mut last = Instant::now();
     let mut quiet = false;
-    let mut refusals = 0;
+    let mut refused_at = None;
     let mut pending = std::collections::VecDeque::new();
     loop {
         if !quiet && last.elapsed() >= Duration::from_secs(30) {
             p.trouble("quiet");
             quiet = true;
         }
-        if stopped.is_none() && p.stopped() {
+        if p.refused() {
+            refused_at.get_or_insert_with(Instant::now);
+        }
+        if stopped.is_none()
+            && (p.stopped()
+                || refused_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(100)))
+        {
             send(json!({"type":"stop"}))?;
             stopped = Some(Instant::now())
         }
@@ -279,11 +293,7 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
                     continue;
                 }
                 if !allow {
-                    refusals += 1
-                }
-                if refusals >= 3 {
-                    let _ = send(json!({"type":"stop"}));
-                    return Err("Stopped after repeated refusals.".into());
+                    p.refuse();
                 }
                 if !p.stopped() {
                     send(json!({"type":"answer","id":event["id"],"allow":allow}))?;

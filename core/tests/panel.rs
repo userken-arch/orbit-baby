@@ -42,6 +42,12 @@ impl Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_orbit-server"))
             .env_clear()
             .env("HOME", home.path())
+            .env(
+                "ORBIT_BABY_FASTAGENT",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dev/fake-fa.mjs"),
+            )
+            .env("ORBIT_BABY_CDP_BASE", "http://127.0.0.1:1")
+            .env("FAKE_FA_LOG", home.path().join("hands.log"))
             .env("ORBIT_BABY_SEARXNG_URL", search)
             .env("ORBIT_ROUTER", router)
             .env("PATH", path)
@@ -913,4 +919,109 @@ fn auto_shows_a_step_summary_and_does_not_change_other_agents() {
     fixture_agent(&s, "gemini", "load");
     turn(&s, "hello", |_| false);
     assert_eq!(activity(&s).last().unwrap()["mode"], "ask");
+}
+
+fn door(s: &Server) -> String {
+    fs::read_to_string(s.home.path().join("agent.log"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find_map(|m| {
+            m.pointer("/params/mcpServers/0/args/1")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap()
+}
+fn bridge_call(path: &str, name: &str, args: Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_orbit-server"))
+        .env_clear()
+        .args(["--orbit-bridge", path])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(),"{}",json!({"jsonrpc":"2.0","method":"tools/call","id":7,"params":{"name":name,"arguments":args}})).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let message: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(message["id"], 7);
+    message["result"].clone()
+}
+
+#[test]
+fn idle_bridge_rejects_calls_before_starting_fastagent() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    turn(&s, "hello", |_| false);
+    let result = bridge_call(&door(&s), "click", json!({"target":1}));
+    assert_eq!(result["isError"], true);
+    assert!(!s.home.path().join("hands.log").exists());
+}
+
+#[test]
+fn bridge_refusal_blocks_another_action_until_the_next_turn() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    let mut reader = BufReader::new(s.post("ask", json!({"q":"slow","act":true})));
+    let mut next = || {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    while next()["type"] != "step" {}
+    let path = door(&s);
+    let view = bridge_call(&path, "look", json!({}));
+    assert!(view["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Untrusted"));
+    let other = path.clone();
+    let task = std::thread::spawn(move || bridge_call(&other, "click", json!({"target":"Send"})));
+    let id = loop {
+        let e = next();
+        if e["question"].is_object() {
+            break e["question"]["id"].clone();
+        }
+    };
+    assert_eq!(
+        s.post("task/answer", json!({"id":id,"allow":false}))
+            .status(),
+        200
+    );
+    assert_eq!(task.join().unwrap()["isError"], true);
+    assert_eq!(
+        bridge_call(&path, "click", json!({"target":"Submit"}))["isError"],
+        true
+    );
+    let actions = fs::read_to_string(s.home.path().join("hands.log")).unwrap();
+    assert!(!actions.contains("Submit"));
+    assert!(actions.contains("key=none risk=unset"));
+}
+
+#[test]
+fn opencode_never_replays_a_bridge_action_missing_from_agent_updates() {
+    let s = opencode("ifm/bridge", &[("ifm/bridge", 1), ("nvidia/good", 200)]);
+    let (reply, log) = ask_open(&s);
+    assert_eq!(log.matches("session/prompt").count(), 1);
+    assert!(!log.contains("session/set_config_option"));
+    assert!(reply.contains("undone"));
+    let actions = fs::read_to_string(s.home.path().join("hands.log")).unwrap();
+    assert_eq!(actions.matches("look {").count(), 1);
+}
+
+#[test]
+fn private_log_cannot_follow_a_link_on_read_or_write() {
+    let s = Server::start(true);
+    fixture_agent(&s, "codex", "default");
+    let dir = s.home.path().join(".local/state/orbit-baby");
+    fs::create_dir_all(&dir).unwrap();
+    let file = s.home.path().join("private");
+    let sentinel = r#"{"what":"private fixture"}"#;
+    fs::write(&file, sentinel).unwrap();
+    std::os::unix::fs::symlink(&file, dir.join("activity.jsonl")).unwrap();
+    turn(&s, "ran", |_| false);
+    assert!(!json!(turn(&s, "/log", |_| false))
+        .to_string()
+        .contains("private fixture"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), sentinel);
 }

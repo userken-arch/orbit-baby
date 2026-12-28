@@ -47,6 +47,7 @@ pub(crate) struct Panel {
     remote: Option<Phone>,
     answer: Arc<Mutex<String>>,
     ended: Arc<std::sync::atomic::AtomicBool>,
+    denied: Arc<std::sync::atomic::AtomicBool>,
     pending: Pending,
 }
 impl Panel {
@@ -76,6 +77,12 @@ impl Panel {
                 r.stopped || r.followers.iter().any(Output::is_closed)
             })
     }
+    pub fn refuse(&self) {
+        self.denied.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn refused(&self) -> bool {
+        self.denied.load(std::sync::atomic::Ordering::SeqCst)
+    }
     pub fn step(&self, label: &str) {
         self.send(json!({"type":"step","label":label}))
     }
@@ -101,8 +108,7 @@ impl Panel {
         action: &str,
         mut valid: impl FnMut() -> bool,
     ) -> bool {
-        let chars: Vec<_> = action.chars().collect();
-        if chars.is_empty() || chars.len() > 36000 {
+        if self.refused() || action.trim().is_empty() || action.chars().count() > 36000 {
             return false;
         }
         if config::god() && !self.stopped() && valid() {
@@ -114,9 +120,10 @@ impl Panel {
         }
         let began = std::time::Instant::now();
         let mut reminded = false;
+        let chars: Vec<_> = action.chars().collect();
         let mut parts = chars.chunks(3600).peekable();
         while let Some(part) = parts.next() {
-            if self.stopped() || !valid() {
+            if self.refused() || self.stopped() || !valid() {
                 return false;
             }
             let id = uuid::Uuid::new_v4().to_string();
@@ -131,7 +138,8 @@ impl Panel {
             self.send(json!({"type":"question","question":{"id":id,"text":part.iter().collect::<String>(),"more":parts.peek().is_some(),"who":who}}));
             let until = std::time::Instant::now() + Duration::from_secs(180);
             let yes = loop {
-                if self.stopped() || !valid() || std::time::Instant::now() > until {
+                if self.refused() || self.stopped() || !valid() || std::time::Instant::now() > until
+                {
                     break false;
                 }
                 if !reminded && began.elapsed() >= Duration::from_secs(20) {
@@ -151,7 +159,7 @@ impl Panel {
                 }
             }
             self.send(json!({"type":"question","question":null}));
-            if !yes || self.stopped() || !valid() {
+            if !yes || self.refused() || self.stopped() || !valid() {
                 self.activity
                     .lock()
                     .unwrap()
@@ -269,6 +277,7 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
             answer: Default::default(),
             remote: None,
             ended: Default::default(),
+            denied: Default::default(),
             pending: a.pending.clone(),
             out,
         };

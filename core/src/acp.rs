@@ -102,6 +102,7 @@ pub struct Start<'a> {
     pub servers: Value,
     pub resume: Option<String>,
     pub route: bool,
+    pub used: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub timeout: Duration,
 }
 
@@ -145,6 +146,7 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
         servers,
         resume,
         route,
+        used,
         timeout,
     } = start;
     let Ok((_provider, mut out, rx)) = crate::process::Process::start(cmd.current_dir(folder))
@@ -258,6 +260,14 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
         if stopping.is_some_and(|deadline| std::time::Instant::now() > deadline) {
             emit(json!({"type":"reply","text":"Stopped."}));
             break;
+        }
+        if let Some(r) = router.as_mut() {
+            if !r.acted && used.load(std::sync::atomic::Ordering::SeqCst) {
+                r.acted = true;
+                if !r.cancelling {
+                    r.deadline = None;
+                }
+            }
         }
         if !stopped && prompt_id.is_some() {
             if let Some(r) = router
@@ -769,6 +779,7 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
                     }
                     if !stopped
                         && !refused
+                        && !used.load(std::sync::atomic::Ordering::SeqCst)
                         && router
                             .as_mut()
                             .is_some_and(|r| r.retry(&message, !reply_text.trim().is_empty()))

@@ -5,7 +5,10 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     process::ChildStdin,
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, LazyLock, Mutex,
+    },
     thread,
     time::Instant,
 };
@@ -122,8 +125,19 @@ impl Hands {
                 if q["type"] == "ask" {
                     let s = text(&q, "text");
                     let yes = method == "tools/call"
+                        && (q["id"].is_number() || !text(&q, "id").is_empty())
+                        && !s.trim().is_empty()
                         && s.chars().count() <= 4000
-                        && p.is_some_and(|p| p.confirm("fastagent", s));
+                        && p.is_some_and(|p| {
+                            p.review("fastagent", "hands", &acp::visible(s), || {
+                                matches!(self.questions.try_recv(), Err(mpsc::TryRecvError::Empty))
+                            })
+                        });
+                    if !yes {
+                        if let Some(p) = p {
+                            p.refuse();
+                        }
+                    }
                     writeln!(
                         self.chat.as_mut().ok_or(LOST)?,
                         "{}",
@@ -134,10 +148,13 @@ impl Hands {
             }
             match self.output.recv_timeout(Duration::from_millis(30)) {
                 Ok(v) if v["id"] == self.seq => {
+                    if p.is_some_and(Panel::refused) {
+                        return Err(DENY.into());
+                    }
                     return v
                         .get("result")
                         .cloned()
-                        .ok_or_else(|| "Fastagent rejected the request.".into())
+                        .ok_or_else(|| "Fastagent rejected the request.".into());
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(LOST.into()),
                 _ => {}
@@ -145,8 +162,18 @@ impl Hands {
         }
     }
     pub fn call(&mut self, p: &Panel, name: &str, args: Value) -> Result<Value, String> {
+        if p.stopped() || p.refused() {
+            return Err(DENY.into());
+        }
         p.activity.lock().unwrap().begin("hands", name);
-        let result = self.guarded(p, name, args);
+        let result = if name == PHONE_SHOT {
+            self.send_to_phone(p, &args)
+        } else {
+            self.guarded(p, name, args)
+        };
+        if result.is_err() {
+            p.refuse();
+        }
         p.completed("hands", result.as_ref().is_ok_and(|v| v["isError"] != true));
         result
     }
@@ -154,9 +181,8 @@ impl Hands {
         if !self.tools.iter().any(|t| t["name"] == name) || !args.is_object() {
             return Err("Unknown tool or invalid input.".into());
         }
-        let mut page = None;
+        let mut files = Vec::new();
         if name == "fill_form" {
-            let mut files = false;
             for field in args["fields"].as_array_mut().ok_or("Missing fields")? {
                 if field["files"].is_null() {
                     continue;
@@ -166,17 +192,21 @@ impl Hands {
                     if !path.is_absolute() || !path.is_file() {
                         return Err("Expected an absolute path to a file.".into());
                     }
-                    *f = json!(path
+                    let real = path
                         .canonicalize()
-                        .map_err(|_| "Cannot resolve that path.")?);
-                    files = true;
+                        .map_err(|_| "Cannot resolve that path.")?;
+                    *f = json!(real.to_str().ok_or("Cannot show this file name.")?);
+                    files.push(real);
                 }
             }
-            if files {
-                page = Some(self.page(p)?)
-            }
         }
-        if let Some(mut q) = guard(name, &mut args)? {
+        let question = guard(name, &mut args)?;
+        let page = if !files.is_empty() {
+            Some(self.page(p)?)
+        } else {
+            None
+        };
+        if let Some(mut q) = question {
             if let Some(ref url) = page {
                 q = format!("Give these files to {url}?\n{q}")
             }
@@ -185,6 +215,12 @@ impl Hands {
             }
         }
         if let Some(old) = page {
+            if files
+                .iter()
+                .any(|f| !f.is_file() || f.canonicalize().ok().as_ref() != Some(f))
+            {
+                return Err("The file path changed. No files attached.".into());
+            }
             if self.page(p)? != old {
                 return Err("The page changed. No files attached.".into());
             }
@@ -192,7 +228,7 @@ impl Hands {
         if p.stopped() {
             return Err("Stopped.".into());
         }
-        p.step(name);
+        p.step(activity::category(name));
         let mut v = self.rpc(Some(p), "tools/call", json!({"name":name,"arguments":args}))?;
         if matches!(
             v["structuredContent"]["outcome"].as_str(),
@@ -202,15 +238,15 @@ impl Hands {
                     | "no_answer"
                     | "person_paused"
                     | "person_switched"
+                    | "not_yours"
                     | "page_changed"
                     | "cancelled"
             )
         ) {
             return Err(DENY.into());
         }
-        if let Some(items) = v["content"].as_array_mut() {
-            items.insert(0, json!({"type":"text","text":LABEL}));
-        }
+        let items = v["content"].as_array_mut().ok_or(LOST)?;
+        items.insert(0, json!({"type":"text","text":LABEL}));
         Ok(v)
     }
     fn page(&mut self, p: &Panel) -> Result<String, String> {
@@ -225,15 +261,24 @@ impl Hands {
             .and_then(|l| l.rsplit_once(" | "))
             .map(|(_, u)| u)
             .unwrap_or("");
-        if r["isError"] == true || !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err("Cannot identify the page.".into());
+        let bad = "Cannot identify the page.";
+        let parsed = reqwest::Url::parse(url).map_err(|_| bad)?;
+        if r["isError"] == true
+            || !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host().is_none()
+            || url.chars().any(char::is_whitespace)
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(bad.into());
         }
-        Ok(url.into())
+        Ok(parsed.into())
     }
 }
 fn guard(name: &str, args: &mut Value) -> Result<Option<String>, String> {
-    let hidden = regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").unwrap();
-    if hidden.is_match(&args.to_string()) {
+    static HIDDEN: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").unwrap());
+    if HIDDEN.is_match(&args.to_string()) || acp::visible(name) != name {
         return Err("Cannot show this action clearly.".into());
     }
     match name {
@@ -261,8 +306,25 @@ fn guard(name: &str, args: &mut Value) -> Result<Option<String>, String> {
             args["url"] = json!(u.as_str());
             return Ok(Some(format!("May I open this address?\n{u}\n{args}")));
         }
+        "fill_form" => {
+            for field in args["fields"].as_array().ok_or("Missing fields.")? {
+                if field["files"].is_null() {
+                    continue;
+                }
+                let files = field["files"].as_array().ok_or("Invalid file list.")?;
+                if files.is_empty()
+                    || files.iter().any(|f| {
+                        !f.as_str()
+                            .is_some_and(|s| !s.is_empty() && acp::visible(s) == s)
+                    })
+                {
+                    return Err("Give one or more file paths that can be shown whole.".into());
+                }
+            }
+        }
         "type" => {
-            for line in text(args, "text").lines() {
+            let raw = args["text"].as_str().ok_or("Give the text to type.")?;
+            for line in std::iter::once(raw).chain(raw.split(['\r', '\n'])) {
                 let t = line
                     .chars()
                     .filter(|c| !c.is_whitespace() && !c.is_control())
@@ -368,6 +430,7 @@ fn telegram_tool_requires_capture_and_pairing() {
 pub struct Bridge {
     _dir: tempfile::TempDir,
     pub spec: Value,
+    pub used: Arc<AtomicBool>,
     pub current: Arc<Mutex<Option<Panel>>>,
 }
 impl Bridge {
@@ -378,6 +441,8 @@ impl Bridge {
         listener.set_nonblocking(true).map_err(|_| LOST)?;
         let current: Arc<Mutex<Option<Panel>>> = Default::default();
         let weak = Arc::downgrade(&current);
+        let used = Arc::new(AtomicBool::new(false));
+        let observed = used.clone();
         let shared = Arc::new(Mutex::new(None::<Hands>));
         thread::spawn(move || {
             while weak.strong_count() > 0 {
@@ -386,6 +451,7 @@ impl Bridge {
                     continue;
                 };
                 let w = weak.clone();
+                let used = observed.clone();
                 let hands = shared.clone();
                 thread::spawn(move || {
                     let Ok(reader) = client.try_clone() else {
@@ -399,10 +465,24 @@ impl Bridge {
                             continue;
                         }
                         let Some(current) = w.upgrade() else { break };
-                        let panel = current.lock().unwrap().clone();
+                        let panel = {
+                            let active = current.lock().unwrap();
+                            if m["method"] == "tools/call" && active.is_some() {
+                                used.store(true, Ordering::SeqCst);
+                            }
+                            active.clone()
+                        };
                         let result = (|| -> Result<Value, String> {
                             if m["method"] == "ping" {
                                 return Ok(json!({}));
+                            }
+                            match text(&m,"method") {
+                                "tools/call" => {
+                                    let p=panel.as_ref().ok_or("No active request. Wait for the person to ask.")?;
+                                    if p.stopped() || p.refused(){return Err(DENY.into());}
+                                }
+                                "initialize"|"tools/list"=>{}
+                                _=>return Err("Unsupported method. Use initialize, tools/list, tools/call or ping.".into()),
                             }
                             let mut h = hands.lock().unwrap();
                             if h.is_none() {
@@ -421,9 +501,6 @@ impl Bridge {
                                     let p = panel.as_ref().ok_or("No active request.")?;
                                     if p.stopped() {
                                         return Err("Stopped.".into());
-                                    }
-                                    if args["name"] == PHONE_SHOT {
-                                        return h.send_to_phone(p, &args["arguments"]);
                                     }
                                     h.call(
                                         p,
@@ -454,6 +531,7 @@ impl Bridge {
         Ok(Self {
             _dir: dir,
             spec,
+            used,
             current,
         })
     }
@@ -467,4 +545,24 @@ pub fn relay(path: &str) -> std::io::Result<()> {
     });
     std::io::copy(&mut s, &mut std::io::stdout())?;
     Ok(())
+}
+
+#[test]
+fn guard_rejects_hidden_schemes_and_unreviewable_files() {
+    for input in [
+        "java\nscript:alert(1)",
+        "java\u{0}script:alert(1)",
+        "safe\rfile:/etc/hosts",
+    ] {
+        assert!(
+            guard("type", &mut json!({"text":input})).is_err(),
+            "{input:?}"
+        );
+    }
+    for args in [
+        json!({"fields":[{"files":[]}]}),
+        json!({"fields":[{"files":["/tmp/one\nother"]}]}),
+    ] {
+        assert!(guard("fill_form", &mut args.clone()).is_err());
+    }
 }

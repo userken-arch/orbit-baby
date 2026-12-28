@@ -30,6 +30,7 @@ fn main() {
             servers: serde_json::json!([]),
             resume: None,
             route: false,
+            used: Default::default(),
             timeout: std::time::Duration::from_secs(2),
         },
         rx,

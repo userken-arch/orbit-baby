@@ -2,6 +2,7 @@
 // Everything it hears goes, one JSON object per line, to the file in FAKE_LOG. FAKE_MODE changes how it starts.
 import { appendFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
 
 const mode = process.env.FAKE_MODE || '', SID = 'sess_1';
@@ -23,9 +24,22 @@ if (mode === 'die') process.exit(3);
 process.stderr.write('secret words on stderr\n');
 
 // FAKE_MODE=models: a session that can change model. What a prompt does then depends on the model, by its name.
-const FREE = ['opencode/a-free', 'opencode/b-free', 'nvidia/hangs', 'nvidia/good', 'ifm/partway', 'openrouter/paid']; let model = FREE[0];
+const FREE = ['opencode/a-free', 'opencode/b-free', 'nvidia/hangs', 'nvidia/good', 'ifm/partway', 'ifm/bridge', 'openrouter/paid']; let model = FREE[0];
 const options = () => [{ id: 'model', category: 'model', currentValue: model, options: FREE.map((value) => ({ value, name: value })) }];
+let bridgePath;
 const BY = {
+  // Call the disposable hands directly without sending a tool_call notification.
+  'ifm/bridge': () => {
+    const socket = connect(bridgePath);
+    socket.on('connect', () => socket.write(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call',
+      params: { name: 'look', arguments: {} } }) + '\n'));
+    socket.once('data', () => {
+      socket.end();
+      const id = prompt;
+      prompt = null;
+      out({ id, error: { code: -32603, message: 'Provider returned error' } });
+    });
+  },
   'opencode/a-free': () => { const id = prompt; prompt = null; out({ id, error: { code: -32603, message: 'Free usage limit reached. Free models work in OpenCode' } }); },
   'nvidia/hangs': () => {},
   'ifm/partway': () => { update({ sessionUpdate: 'tool_call', toolCallId: 'p1', title: 'click', name: 'click', kind: 'other', status: 'completed', rawInput: { target: 'Send' } }); const id = prompt; prompt = null; setTimeout(() => out({ id, error: { code: -32603, message: 'Provider returned error' } }), 20); },
@@ -124,6 +138,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   const ok = (result) => out({ id: m.id, result }), no = (code, message) => out({ id: m.id, error: { code, message } });
   if (!m.method) { const w = waiting.get(m.id); waiting.delete(m.id); return w?.(m.error || m.result); }
   if (m.method === 'initialize') return mode === 'mute' ? undefined : ok({ protocolVersion: mode === 'v2' ? 2 : 1, agentCapabilities: { loadSession: mode === 'load' || mode === 'signed-out-load', sessionCapabilities: mode === 'resume' ? { resume: {} } : {} } });
+  if (m.method === 'session/new') bridgePath = m.params.mcpServers?.[0]?.args?.[1];
   if (m.method === 'session/new') return mode === 'signin' ? no(-32000, 'Authentication required') : ok({ sessionId: SID, configOptions: mode === 'models' ? ((model = process.env.FAKE_MODEL || model), options()) : [{ id: 'model', category: 'model', currentValue: 'fake/one' }] });
   if (m.method === 'session/set_config_option') { model = m.params.value; return ok({ configOptions: options() }); }
   if (m.method === 'session/load' || m.method === 'session/resume') {
