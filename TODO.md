@@ -60,7 +60,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
 - [ ] [own key] **Own key: what the model still needs isn't cut away.** `converse` in `brain.mjs` shortens every result but the newest to 160 characters (OpenAI-style models), so in "compare the prices on three pages" the first two are gone. To do: measure with a task that needs facts from
   several pages, then give the model a small notes place, or let code keep what it found.
   Then shorten by what matters and not by length: "Less text for small models" in [docs/parts.md](docs/parts.md).
-- [ ] [own key] **Web search as one tool, also during tasks with an own key** ([docs/parts.md](docs/parts.md)). Test: a task that needs a fact from the web and then uses it on a page; a result that gives orders isn't obeyed.
+- [x] [own key] **Web search as one tool, also during tasks with an own key** (28 December 2026, stand-ins only; no real model has been tried) ([docs/parts.md](docs/parts.md)). Test: a task that needs a fact from the web and then uses it on a page; a result that gives orders isn't obeyed.
 - [ ] [own key] **Own key: ready actions for apps** ([docs/parts.md](docs/parts.md), "The own key becomes a full harness"). After the first memory test; begin with one app, such as a music player through `playerctl`. Free commands wait for the sandbox.
 - [x] [both] **A way to report security faults in private** (article 11). GitHub's private reporting is on since 26 December 2026 (Ken's yes). `SECURITY.md` added (27 December 2026): where to report, what to include, and what happens after reporting. It says Orbit has no published supported-version policy and asks reporters for the commit or branch they used; no response deadline is promised.
   fastagent has no `SECURITY.md` either; that is for its own session.
@@ -87,7 +87,7 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
 - [ ] [agents] **Rule 6, the first experiment:** the list of tool names (`byName`) always, against only after a wrong name. One weak model and a strong one, both through OpenCode (Claude Code never gets that list, so Opus there would measure nothing), `--times 3`.
   Look first whether Orbit can add to an error that OpenCode writes. Ask Ken before the Opus runs: they use Ken's limit. Then: a slip that comes back in several sessions is remembered for that
   model, and the hint comes at the start until it isn't needed (rule 6).
-- [ ] [both] **Rule 12, tasks kept back.** Ken likes this plan (26 December 2026):
+- [ ] [both] **Rule 12, tasks kept back.** Ken likes this plan (26 December 2026). **The option is built** (28 December 2026, `dev/bench/kept-back.mjs`, tried with stand-ins only); Ken's tasks are still to be written:
   - **Where:** a file outside the repo, `~/.config/orbit-baby/kept-back.mjs`, in the form of `dev/bench/tasks.mjs` (`PAGES`, `TASKS`). `run.mjs --kept-back` loads it.
     **Ken writes the tasks**, from real use: about six, each the same skill as an ordinary one in another situation. The repo gets only a made-up example that shows the form.
     An agent that works on Orbit doesn't open that file and doesn't ask Ken what is in it.

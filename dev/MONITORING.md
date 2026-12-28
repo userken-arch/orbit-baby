@@ -78,6 +78,10 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - Results are in `again.jsonl`, not in `bench.jsonl`, so the router doesn't choose by them.
 - Without a model: `node dev/fake-model.mjs 18923`, then `ORBIT_BENCH_URL=http://127.0.0.1:18923/v1 node dev/bench/again.mjs own:stand-in`. It takes about 1.5 minutes, and shows only that the parts work.
 
+### Tasks kept back (rule 12)
+
+`node dev/bench/run.mjs own:MODEL --kept-back --times 3` runs Ken's own tasks from `~/.config/orbit-baby/kept-back.mjs` and shows only how many passed. The form is in [kept-back.mjs](bench/kept-back.mjs). Orbit prints and saves nothing else about them. An installed agent such as OpenCode still keeps its own session history.
+
 ### The whole run
 
 Every word, call and result of each try is in `~/.local/state/orbit-baby/bench-runs/`, one file for a run, one line for a try (`whole` holds them in order).

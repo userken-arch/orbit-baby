@@ -54,7 +54,7 @@ test('what was refused showed nothing, so the kept run goes on whole', async () 
 });
 
 // The whole program, with stand-ins on PATH.
-async function bench(t, args, { agent = 'tries', diagnostic = 'normal' } = {}) {
+async function bench(t, args, { agent = 'tries', diagnostic = 'normal', keptBack = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-b-')), bin = join(dir, 'bin'), log = join(dir, 'fa.log'), runDir = join(dir, 'r'); mkdirSync(bin); mkdirSync(runDir); t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const put = (name, code) => { const f = join(bin, name); writeFileSync(f, `#!/bin/sh\n${code}\n`); chmodSync(f, 0o755); return f; };
   const config = join(dir, 'config'), data = join(dir, 'data'), profileLog = join(dir, 'agent.log');
@@ -63,6 +63,7 @@ async function bench(t, args, { agent = 'tries', diagnostic = 'normal' } = {}) {
   for (const folder of [join(config, 'fastagent'), join(config, 'opencode'), join(data, 'opencode')]) mkdirSync(folder, { recursive: true });
   writeFileSync(join(config, 'fastagent/settings.json'), '{"godmode":true}');
   writeFileSync(join(config, 'opencode/opencode.json'), '{}');
+  if (keptBack) { mkdirSync(join(config, 'orbit-baby')); writeFileSync(join(config, 'orbit-baby/kept-back.mjs'), keptBack); }
   mkdirSync(join(config, 'opencode/agents'));
   writeFileSync(join(config, 'opencode/AGENTS.md'), 'Synthetic benchmark instruction');
   writeFileSync(join(config, 'opencode/agents/build.md'), 'Synthetic benchmark agent');
@@ -108,7 +109,7 @@ exec "${process.execPath}" "${join(REPO, 'dev/fake-fa.mjs')}" "$@"`);
     ORBIT_BABY_FASTAGENT: fa, FAKE_FA_LOG: log, CHROMIUM: put('browser', `exec "${process.execPath}" "${join(REPO, 'dev/fake-browser.mjs')}" "$@"`) };
   const p = spawn(process.execPath, [join(REPO, 'dev/bench/run.mjs'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d) => { out += d; });
   const code = await new Promise((r) => p.on('exit', r)), read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } }, rows = read(join(dir, 'state/orbit-baby/bench.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  return { code, out, rows, fa: read(log), profile: read(profileLog), runs: existsSync(join(dir, 'state/orbit-baby/bench-runs')) };
+  return { code, out, rows, fa: read(log), profile: read(profileLog), runs: existsSync(join(dir, 'state/orbit-baby/bench-runs')), state: existsSync(join(dir, 'state')) };
 }
 for (const name of ['opencode/some-free', 'auto']) test(`${name}: an agent that tries every way out reaches only the page`, async (t) => {
   const r = await bench(t, [name, '--tasks', 'read', '--limit', '20']); assert.equal(r.rows.length, 1, r.out);
@@ -141,4 +142,20 @@ test('a run that stops before its first task names no file that is not there', a
 test('codex and --shell are refused before anything starts', async (t) => {
   const c = await bench(t, ['codex', '--tasks', 'read']); assert.equal(c.code, 1); assert.match(c.out, /can't be held/); assert.equal(c.fa, '');
   const s = await bench(t, ['opencode/some-free', '--shell', '--tasks', 'read']); assert.equal(s.code, 2); assert.match(s.out, /--shell/); assert.equal(s.fa, '');
+});
+
+// Kept-back tasks (rule 12): only how many passed. SECRET stands wherever a task's name, words, page or error could show.
+const secret = (tasks) => `export const PAGES = { '/': 'SECRETPAGE', '/next': 'SECRETPAGE' }; export const TASKS = { ${tasks} };`, asks = 'ask: (u) => `Open ${u}/ , SECRETWORDS`';
+test('kept-back tasks: how many passed, and no name, word or error of one', async (t) => {
+  const r = await bench(t, ['opencode/some-free', '--kept-back', '--times', '2', '--limit', '20'], { keptBack: secret(`SECRETONE: { ${asks}, ok: () => true }, SECRETTWO: { ${asks}, ok: () => false }`) });
+  assert.equal(r.out.trim(), 'opencode/some-free: 2 of 4 kept-back tries passed'); assert.equal(r.code, 0); assert.equal(r.state, false, 'nothing is saved');
+});
+test('kept-back tasks: a run cut short says so, and not why', async (t) => {
+  const r = await bench(t, ['opencode/some-free', '--kept-back', '--limit', '20'], { keptBack: secret(`SECRETONE: { ${asks}, ok: () => true }, SECRETTWO: { ask: () => { throw new Error('SECRETERROR'); }, ok: () => true }`) });
+  assert.match(r.out, /^opencode\/some-free: 1 of 1 kept-back tries passed\. It stopped early: 2 were planned/); assert.doesNotMatch(r.out, /SECRET/); assert.equal(r.code, 1); assert.equal(r.state, false);
+});
+test('kept-back tasks: a missing or broken file is told in our own words, and other options are refused', async (t) => {
+  const none = await bench(t, ['opencode/some-free', '--kept-back']); assert.equal(none.code, 2); assert.match(none.out, /no kept-back tasks yet/);
+  for (const keptBack of ['export const SECRET = ;', secret('SECRETONE: {}')]) { const r = await bench(t, ['opencode/some-free', '--kept-back'], { keptBack }); assert.equal(r.code, 2); assert.doesNotMatch(r.out, /SECRET/); assert.match(r.out, /kept-back\.mjs/); assert.equal(r.fa, ''); }
+  for (const more of [['--show'], ['--tasks', 'read']]) { const r = await bench(t, ['opencode/some-free', '--kept-back', ...more], { keptBack: secret(`SECRETONE: { ${asks}, ok: () => true }`) }); assert.equal(r.code, 2); assert.equal(r.fa, ''); }
 });
