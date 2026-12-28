@@ -2,6 +2,7 @@
 //! and requests for help writing something stay in the answer path.
 use regex::Regex;
 use std::sync::LazyLock;
+mod swahili;
 
 pub(super) fn is_task(q: &str) -> bool {
     static HELLO: LazyLock<Regex> = LazyLock::new(|| {
@@ -50,6 +51,9 @@ pub(super) fn is_task(q: &str) -> bool {
     )).unwrap()
     });
 
+    if swahili::is_task(q) {
+        return true;
+    }
     let q = q.trim().to_lowercase();
     let q = HELLO.replace(&q, "");
     let prefix = REQUEST.find(&q).unwrap().as_str();
@@ -73,8 +77,17 @@ fn ask_before_acting() {
 
 #[test]
 fn route_reference_requests_and_questions() {
-    let cases: serde_json::Value =
-        serde_json::from_str(include_str!("../tests/routes.json")).unwrap();
+    check(include_str!("../tests/routes.json"));
+}
+
+#[test]
+fn route_swahili_requests_and_questions() {
+    check(include_str!("../tests/routes-sw.json"));
+}
+
+#[cfg(test)]
+fn check(cases: &str) {
+    let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
     for expected in ["ask", "do"] {
         let wrong: Vec<_> = cases[expected]
             .as_array()

@@ -67,7 +67,8 @@ Orbit resolves to the rebuilt fastagent release binary, and `late` passed withou
 - [ ] [both] **Before the next push:** read `TODO.md`, `HANDOFF.md` and `docs/` for faults somebody could use against people who already run Orbit. Mend those first, or keep the details out of the public files. A missing feature, such as the sandbox, may be named; users should know.
 - [x] [both] **Say for every item here which part it is for:** agents, own key, or both ([docs/parts.md](docs/parts.md)). Scope labels added to all checklist items (27 December 2026).
 - [x] [both] **Rule 14:** [HANDOFF.md](HANDOFF.md) is a short index to dated session notes and the full earlier archive (27 December 2026). A byte-for-byte comparison verified the split and rebased relative links.
-- [ ] [own key] **Requests in other languages:** own-key mode takes nearly all Swahili requests for questions (`route` in `server.mjs`). "In your own words" has to hold for them too.
+- [ ] [own key] **Requests in other languages:** Swahili requests are acted on since 28 December 2026 (`core/src/route/swahili.rs`), as the English ones are. The cases in `core/tests/routes-sw.json` were made up and not yet read by a Swahili speaker.
+  Still open: other languages, spelling slips and Sheng. The JS reference keeps the old behaviour.
 
 ## Measure
 
