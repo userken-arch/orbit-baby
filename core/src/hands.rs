@@ -110,7 +110,7 @@ impl Hands {
             .as_array()
             .ok_or(LOST)?
             .iter()
-            .filter(|t| !matches!(text(t, "name"), "reply" | "wait_for_person"))
+            .filter(|t| !matches!(text(t, "name"), "reply" | "wait_for_person" | PHONE_SHOT))
             .cloned()
             .collect();
         let chat = UnixStream::connect(h._dir.path().join("fastagent-chat.sock"))
@@ -326,6 +326,59 @@ fn guard_rejects_scripts() {
         .is_some());
 }
 
+const PHONE_SHOT: &str = "send_screenshot_to_phone";
+fn bridge_tools(tools: &[Value], paired: bool) -> Vec<Value> {
+    let mut offered = tools.to_vec();
+    if paired && tools.iter().any(|t| t["name"] == "screenshot") {
+        offered.push(json!({"name":PHONE_SHOT,"description":"Only when the person explicitly requests it, capture once and send directly to their paired Telegram chat. Never call screenshot separately.","inputSchema":{"type":"object","properties":{"app":{"type":"string"}},"additionalProperties":false}}));
+    }
+    offered
+}
+impl Hands {
+    fn send_to_phone(&mut self, p: &Panel, args: &Value) -> Result<Value, String> {
+        let phone = telegram::PHONE.get().ok_or("No paired Telegram chat.")?;
+        if !self.tools.iter().any(|t| t["name"] == "screenshot") {
+            return Err("Screenshots are unavailable.".into());
+        }
+        let args = match args.get("app") {
+            Some(Value::String(app)) if !app.trim().is_empty() => json!({"app":app}),
+            None => json!({}),
+            _ => return Err("Specify a window or omit app.".into()),
+        };
+        // Apply the usual displayability checks before showing the destination.
+        let mut args = args;
+        guard("screenshot", &mut args)?;
+        let target = args["app"].as_str().unwrap_or("the whole screen");
+        if p.stopped()
+            || !p.confirm(
+                "Orbit",
+                &format!(
+                    "Take a screenshot of {} and send it to your paired Telegram chat?",
+                    crate::acp::visible(target)
+                ),
+            )
+        {
+            return Err(DENY.into());
+        }
+        if p.stopped() {
+            return Err("Stopped.".into());
+        }
+        p.step("Sending a screenshot to Telegram");
+        let captured = self.rpc(
+            Some(p),
+            "tools/call",
+            json!({"name":"screenshot","arguments":args}),
+        )?;
+        phone.photo(&captured, || p.stopped())
+    }
+}
+#[test]
+fn telegram_tool_requires_capture_and_pairing() {
+    let tools = [json!({"name":"screenshot"})];
+    assert_eq!(bridge_tools(&tools, false).len(), 1);
+    assert!(bridge_tools(&[], true).is_empty());
+    assert_eq!(bridge_tools(&tools, true)[1]["name"], PHONE_SHOT);
+}
 // Each session owns a private socket. A new panel exists only during a live turn.
 pub struct Bridge {
     _dir: tempfile::TempDir,
@@ -376,11 +429,16 @@ impl Bridge {
                                 "initialize" => Ok(
                                     json!({"protocolVersion":args["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fastagent","version":"1"},"instructions":h.instructions}),
                                 ),
-                                "tools/list" => Ok(json!({"tools":h.tools})),
+                                "tools/list" => Ok(
+                                    json!({"tools":bridge_tools(&h.tools,telegram::PHONE.get().is_some())}),
+                                ),
                                 "tools/call" => {
                                     let p = panel.as_ref().ok_or("No active request.")?;
                                     if p.stopped() {
                                         return Err("Stopped.".into());
+                                    }
+                                    if args["name"] == PHONE_SHOT {
+                                        return h.send_to_phone(p, &args["arguments"]);
                                     }
                                     h.call(
                                         p,

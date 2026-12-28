@@ -54,7 +54,7 @@ app/target/release/orbit telegram off       # forget it
 
 Restart Orbit after either. What you write to the bot is asked as if typed in the panel: the orb shows it, its steps and the answer, and a question
 can be answered with **Allow** / **Don't** on either. **Stop** on the orb or `/stop` ends it; `/new` works. Only the paired account is heard. It works while Orbit is running and the computer is awake; a message sent while it was off
-is not carried out later. The Rust phone interface currently supports text and approvals.
+is not carried out later. Orbit sends progress updates and closes approval buttons after a decision. With an installed agent and fastagent’s screenshot tool, you can ask for a screenshot of the screen or an app. The phone tool sends the image directly to the paired chat. The agent receives a text receipt.
 
 Whoever gets into your Telegram account can use this computer through Orbit, and in **Auto** without being asked first. Bot chats are not
 end-to-end encrypted, so Telegram can read what goes through them. The token is kept in `~/.config/orbit-baby/telegram.json`.
