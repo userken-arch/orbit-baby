@@ -34,6 +34,21 @@ fn skip_navigation_and_pick_relevant_paragraphs() {
         "Music from Nairobi includes many styles and artists."
     );
 }
+#[test]
+fn a_page_that_never_closes_its_tags_is_left_out() {
+    let start = Instant::now();
+    for unit in ["<div>a", "<ul><li>a", "<table><td>a", "<b>a", "<div></x>a"] {
+        let page = unit.repeat(1_400_000 / unit.len());
+        assert!(!shallow(&page), "{unit}");
+    }
+    // Tags that close each other, and ones that need no closing, aren't depth.
+    for unit in ["<p>a", "<br><img src=x>a", "<li>a", "<div><a>a</a></div>"] {
+        assert!(shallow(&unit.repeat(20_000)), "{unit}");
+    }
+    let deep = format!("{}Some words that stand deep inside.", "<div>x".repeat(900));
+    assert!(shallow(&deep) && readable(&deep).ends_with("deep inside."));
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
 fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
@@ -135,11 +150,76 @@ pub(super) fn read(p: &Panel, mut url: Url) -> Option<String> {
         {
             return None;
         }
-        return Some(readable(&bounded(p, r)?));
+        let page = bounded(p, r)?;
+        return shallow(&page).then(|| readable(&page));
     }
     None
 }
+/// A page can leave its tags open to make each new one slower to place, until
+/// the parser never ends and Stop can't reach it. Real pages stay far below.
+pub(super) fn shallow(s: &str) -> bool {
+    const NO_DEPTH: [&str; 24] = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr", "p", "li", "dd", "dt", "option", "tr", "td", "th", "html",
+        "body",
+    ];
+    let mut open = std::collections::HashMap::<String, usize>::new();
+    let mut depth = 0;
+    for part in s.split('<').skip(1) {
+        let (end, tag) = match part.strip_prefix('/') {
+            Some(tag) => (true, tag),
+            None => (false, part),
+        };
+        if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let name: String = tag
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '>' | '/'))
+            .take(40)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if NO_DEPTH.contains(&name.as_str()) {
+            continue;
+        }
+        let n = open.entry(name).or_default();
+        if !end {
+            *n += 1;
+            depth += 1;
+        } else if *n > 0 {
+            *n -= 1;
+            depth -= 1;
+        }
+        if depth > 1000 {
+            return false;
+        }
+    }
+    true
+}
 fn readable(s: &str) -> String {
+    let skipped = |name: &str| {
+        matches!(
+            name,
+            "script"
+                | "style"
+                | "noscript"
+                | "svg"
+                | "nav"
+                | "header"
+                | "head"
+                | "footer"
+                | "aside"
+                | "form"
+                | "template"
+                | "iframe"
+        )
+    };
+    let block = |name: &str| {
+        matches!(
+            name,
+            "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "section" | "blockquote" | "dd" | "dt"
+        )
+    };
     let html = Html::parse_document(s);
     let root = html
         .select(&Selector::parse("main,article").unwrap())
@@ -147,54 +227,41 @@ fn readable(s: &str) -> String {
         .unwrap_or_else(|| html.root_element());
     let mut out = String::new();
     let mut previous = None;
+    // What each open element passes on to its text, so that no text looks up
+    // all of its ancestors: its id, whether it is left out, and its block.
+    let above = |name: &str| {
+        root.ancestors()
+            .filter_map(|n| n.value().as_element())
+            .any(|e| e.name() == name)
+    };
+    let hidden = ["form", "aside", "header", "footer", "nav"]
+        .iter()
+        .any(|n| above(n));
+    let mut stack = Vec::new();
     for node in root.descendants() {
-        let Some(t) = node.value().as_text() else {
+        while stack
+            .last()
+            .is_some_and(|(id, _, _)| Some(*id) != node.parent().map(|n| n.id()))
+        {
+            stack.pop();
+        }
+        let (hide, within) = stack
+            .last()
+            .map_or((hidden, None), |(_, hide, within)| (*hide, *within));
+        if let Some(e) = node.value().as_element() {
+            let within = if block(e.name()) {
+                Some(node.id())
+            } else {
+                within
+            };
+            stack.push((node.id(), hide || skipped(e.name()), within));
+        }
+        let Some(t) = node.value().as_text().filter(|_| !hide) else {
             continue;
         };
-        if node
-            .ancestors()
-            .filter_map(|n| n.value().as_element())
-            .any(|e| {
-                matches!(
-                    e.name(),
-                    "script"
-                        | "style"
-                        | "noscript"
-                        | "svg"
-                        | "nav"
-                        | "header"
-                        | "head"
-                        | "footer"
-                        | "aside"
-                        | "form"
-                        | "template"
-                        | "iframe"
-                )
-            })
-        {
-            continue;
-        }
-        if let Some(block) = node.ancestors().find(|n| {
-            n.value().as_element().is_some_and(|e| {
-                matches!(
-                    e.name(),
-                    "p" | "div"
-                        | "li"
-                        | "tr"
-                        | "h1"
-                        | "h2"
-                        | "h3"
-                        | "section"
-                        | "blockquote"
-                        | "dd"
-                        | "dt"
-                )
-            })
-        }) {
-            if previous != Some(block.id()) {
-                out.push('\n');
-                previous = Some(block.id())
-            }
+        if within.is_some() && previous != within {
+            out.push('\n');
+            previous = within;
         }
         out.push_str(t);
     }

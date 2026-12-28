@@ -15,6 +15,9 @@ fn result(url: &str, title: &str, snippet: &str) -> Option<Value> {
     )
 }
 fn duck(s: &str) -> Vec<Value> {
+    if !pages::shallow(s) {
+        return vec![];
+    }
     let doc = Html::parse_document(s);
     let links = Selector::parse("a.result__a").unwrap();
     let snippets = Selector::parse(".result__snippet").unwrap();
