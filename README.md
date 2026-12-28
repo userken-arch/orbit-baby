@@ -72,10 +72,10 @@ end-to-end encrypted, so Telegram can read what goes through them. The token is 
 ## Tests
 
 ```bash
-node --test test/                  # JavaScript reference
+npm test                          # JavaScript reference
 cargo test --manifest-path core/Cargo.toml -j1
 cargo test --manifest-path app/Cargo.toml -j1
-ORBIT_WIRE_SERVER="$PWD/core/target/debug/orbit-server" ORBIT_BRAIN_WIRE="$PWD/core/target/debug/brain-wire" node --test test/contract/
+ORBIT_WIRE_SERVER="$PWD/core/target/debug/orbit-server" ORBIT_BRAIN_WIRE="$PWD/core/target/debug/brain-wire" node --test test/contract/*.test.mjs
 app/tests-linux/run.sh             # hidden Hyprland, GNOME and KDE desktops, with stand-in models
 node dev/fake-chat.mjs             # a stand-in for Claude Code's questions (run Orbit with ORBIT_CHAT=1)
 ```
@@ -104,7 +104,7 @@ orbit → orbit --orbit-server
            └─ Claude Code → harness/claude-helper.mjs → Claude Agent SDK
 ```
 
-The old JS backend remains available for comparison with `ORBIT_SERVER="$PWD/server.mjs" app/target/release/orbit` from the repo root. Node is needed for that reference, the JS test fixtures and the Claude SDK helper. The Rust HTTP client uses OpenSSL on Linux. For a source build, install the OpenSSL development files and pkg-config.
+The old JS backend remains available for comparison with `ORBIT_SERVER="$PWD/dev/reference/server.mjs" app/target/release/orbit` from the repo root. Node is needed for that reference, the JS test fixtures and the Claude SDK helper. The Rust HTTP client uses OpenSSL on Linux. For a source build, install the OpenSSL development files and pkg-config.
 
 ## Limits
 
