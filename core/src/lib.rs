@@ -178,6 +178,7 @@ mod agents;
 mod config;
 mod hands;
 mod model;
+mod route;
 mod router;
 pub mod server;
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {

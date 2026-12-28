@@ -97,18 +97,7 @@ impl Provider {
         }
     }
 }
-fn is_task(q: &str) -> bool {
-    let q = q.trim().to_lowercase();
-    let prefix=regex::Regex::new(r"^(?:(?:hey|hi|hello|orbit|ok|please|kindly|pls|could you|can you|would you|i want you to|i need you to)[ ,:]+)*").unwrap();
-    let rest = prefix.replace(&q, "");
-    if rest.starts_with("find out ") {
-        return false;
-    }
-    if q.ends_with('?') && rest == q || rest.starts_with("open plan") || rest.contains(" meaning") {
-        return false;
-    }
-    regex::Regex::new(r"^(open|send|click|navigate|go to|go back|look up|play|pause|unpause|launch|scroll|type|fill|submit|attach|find|search|google|switch to|show me|take a screenshot|bring up|pull up|log in|sign in|mute|unmute|download|close|copy|paste|delete|move|resize|focus|visit|watch|skip|reply to)\b").unwrap().is_match(&rest)
-}
+use crate::route::is_task;
 fn messages(b: &Value, q: &str) -> Vec<Value> {
     let mut list:Vec<_>=b["history"].as_array().into_iter().flatten().rev().take(12).filter(|v|matches!(text(v,"role"),"assistant"|"user")&&v["content"].is_string()).map(|m|json!({"role":m["role"],"content":text(m,"content").chars().take(6000).collect::<String>()})).collect();
     list.reverse();
@@ -299,10 +288,4 @@ fn ownkey_filters_split_thinking() {
     assert_eq!(f.push("First <thi"), "First ");
     assert_eq!(f.push("nk>hidden</thi"), "");
     assert_eq!(f.push("nk>last"), "last");
-}
-#[test]
-fn ask_before_acting() {
-    assert!(is_task("open example.org"));
-    assert!(!is_task("open plan meaning"));
-    assert!(!is_task("what is a click?"));
 }
