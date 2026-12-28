@@ -147,6 +147,36 @@ fn merge(lists: Vec<Vec<Value>>, max: usize) -> Vec<Value> {
     }
     rows
 }
+/// One search during a task: a few results as numbered text, untrusted.
+pub fn lookup(p: &Panel, q: &str) -> Result<String, String> {
+    let q = space(q).chars().take(120).collect::<String>();
+    if q.is_empty() {
+        return Err("Give the words to search for.".into());
+    }
+    p.step(&format!("Searching the web for {}", acp::visible(&q)));
+    let mut rows = engines::search(&net::client(7)?, &q, p);
+    if p.stopped() {
+        return Err("Stopped.".into());
+    }
+    if rows.is_empty() {
+        return Err("No results. Try other words, or open a site.".into());
+    }
+    rows.truncate(5);
+    Ok(rows
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            format!(
+                "[{}] {}\n{}\n{}",
+                i + 1,
+                text(v, "title").chars().take(120).collect::<String>(),
+                text(v, "url"),
+                text(v, "snippet").chars().take(240).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
 pub fn research(
     p: &Panel,
     m: &config::Provider,
