@@ -303,6 +303,10 @@ fn guard(name: &str, args: &mut Value) -> Result<Option<String>, String> {
             if !matches!(u.scheme(), "http" | "https") || u.host().is_none() {
                 return Err(bad.into());
             }
+            // "https://bank.example@other.example" goes to the second one.
+            if !u.username().is_empty() || u.password().is_some() {
+                return Err("Leave the name and password out of the address.".into());
+            }
             args["url"] = json!(u.as_str());
             return Ok(Some(format!("May I open this address?\n{u}\n{args}")));
         }
@@ -364,6 +368,7 @@ fn guard_rejects_scripts() {
         "javascript:alert(1)",
         "data:text/html,x",
         "file:///etc/passwd",
+        "https://bank.example@other.example/",
     ] {
         assert!(guard("open", &mut json!({"url":url})).is_err());
     }

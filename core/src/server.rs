@@ -408,6 +408,31 @@ async fn events(State(a): State<App>) -> Response {
     });
     res
 }
+/// A question as the person sees it, or nothing when it can't be shown whole.
+/// The words can come from a page: nothing in them may hide or turn others round.
+fn shown(v: &Value) -> Option<Value> {
+    let words = text(v, "text")
+        .lines()
+        .map(acp::visible)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!words.trim().is_empty()
+        && words.chars().count() <= 4000
+        && (v["id"].is_number() || !text(v, "id").is_empty()))
+    .then(|| json!({"id":v["id"],"text":words}))
+}
+#[test]
+fn a_question_from_claude_code_hides_nothing() {
+    let q = shown(&json!({"id":"a","text":"Send?\nto \u{202e}moc.elpmaxe","type":"ask"})).unwrap();
+    assert_eq!(q, json!({"id":"a","text":"Send?\nto \\u{202e}moc.elpmaxe"}));
+    for no in [
+        json!({"id":"a","text":" "}),
+        json!({"text":"Send?"}),
+        json!({"id":"a","text":"a".repeat(4001)}),
+    ] {
+        assert!(shown(&no).is_none());
+    }
+}
 #[cfg(unix)]
 fn listen_chat(app: App) {
     use std::os::unix::net::UnixStream;
@@ -442,16 +467,13 @@ fn listen_chat(app: App) {
             };
             let mut slot = app.chat.lock().unwrap();
             if v["type"] == "ask" {
-                if text(&v, "text").is_empty()
-                    || text(&v, "text").chars().count() > 4000
-                    || slot.is_some()
-                {
+                let Some(ask) = shown(&v).filter(|_| slot.is_none()) else {
                     let _ = tx.send(json!({"type":"answer","id":v["id"],"allow":false}));
                     continue;
-                }
+                };
                 *slot = Some((v["id"].clone(), tx.clone()));
                 app.events
-                    .send_replace(json!({"claude":{"up":true,"ask":v}}));
+                    .send_replace(json!({"claude":{"up":true,"ask":ask}}));
             } else if v["type"] == "ask_closed"
                 && slot.as_ref().is_some_and(|(id, _)| *id == v["id"])
             {
