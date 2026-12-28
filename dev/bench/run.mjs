@@ -2,6 +2,7 @@
 //   node dev/bench/run.mjs [model or agent ...] [--tasks mail,shop] [--times 3] [--show] [--limit 90]
 // A name with a slash is a model of OpenCode's (opencode/deepseek-v4.1-flash-free); claude is Claude Code, on your own account.
 // own:MODEL is Orbit's own loop with a key for testing, or a server of one's own: see own.mjs. Never the key saved in Orbit.
+// own-rust:MODEL is the same with the Rust server (core/), which is what Linux ships: see own-rust.mjs. Build it first. own: stays the older JavaScript loop.
 // auto: the router chooses among the free models, as in everyday use (harness/router.mjs). Other names are measured without it.
 // --show: a browser you can watch.
 // --kept-back: Ken's own tasks from outside the repo instead, and only how many passed (kept-back.mjs).
@@ -25,6 +26,7 @@ import { browser, site } from './place.mjs';
 import { makeBrain } from '../reference/brain.mjs';
 import { cantHold, createHold, ownTool } from './hold.mjs';
 import { isOwn, modelFor, outOfReach, ownTurn, takeKey } from './own.mjs';
+import { createOwnRust, isOwnRust, rustModelFor, rustOutOfReach } from './own-rust.mjs';
 import { createWhole, keepWhole } from './whole.mjs';
 import { permission, verifyOpencode } from './opencode.mjs';
 
@@ -46,7 +48,7 @@ const screen = { ...process.env }; for (const k of ['WAYLAND_DISPLAY', 'DISPLAY'
 let saved = 0; const counts = new Map();
 const top = mkdtempSync(join(tmpdir(), 'orbit-bench-')), nap = (ms) => new Promise((r) => setTimeout(r, ms)), ends = [];
 async function measure(name) {
-  let busy = 0; const mine = isOwn(name) ? makeBrain({ ...modelFor(name, own), onWait: (s) => { busy += s * 1000; } }) : null; if (mine) name = `own:${mine.model}`;
+  let busy = 0; const rust = isOwnRust(name) ? rustModelFor(name, own) : null, mine = rust || (isOwn(name) ? makeBrain({ ...modelFor(name, own), onWait: (s) => { busy += s * 1000; } }) : null); if (mine) name = `${rust ? 'own-rust' : 'own'}:${mine.model}`;
   const auto = name === 'auto', agent = mine ? 'own' : name.includes('/') || auto ? 'opencode' : name, cant = cantHold(agent); if (cant) throw new Error(cant);
   const dir = mkdtempSync(join(top, 'm-')), folder = join(dir, 'work'); mkdirSync(folder);
   // Keep personal fastagent settings (including godmode) out of the run.
@@ -78,6 +80,7 @@ async function measure(name) {
     ...(auto ? { route: createRouter() } : {}),
   });
   ends.push(() => brain?.close(), () => hands.close());
+  const server = rust && createOwnRust({ provider: rust, base, dir, hold, stray: () => { strayed++; }, watch: whole.hands }); if (server) ends.push(() => server.close());
   for (let time = 1; time <= times; time++) for (const n of names) {
     let asked = [], t0, r;
     // It answers for the person, at once, but only about a step on the test page; anything else is a no, and is counted.
@@ -88,8 +91,8 @@ async function measure(name) {
       if (agent === 'opencode') verifyOpencode(command, { cwd: folder, env: agentEnv });
       got.length = 0; kept = []; asked = []; strayed = 0; busy = 0; t0 = Date.now(); leave = new AbortController(); whole.start(TASKS[n].ask(url, file)); const started = () => kept.some((e) => e.kind === 'turn');
       if (mine) {
-        r = await ownTurn({ text: TASKS[n].ask(url, file), hands, brain: whole.brain(mine), signal: AbortSignal.timeout(limit), send, hold });
-        if (r.what === 'failed' && outOfReach(r.undone)) throw new Error(`stopped at ${n}: ${r.undone} The tasks before it are kept.`);
+        r = rust ? await server.turn({ text: TASKS[n].ask(url, file), signal: AbortSignal.timeout(limit), onAsk: (q) => asked.push(q.id) }) : await ownTurn({ text: TASKS[n].ask(url, file), hands, brain: whole.brain(mine), signal: AbortSignal.timeout(limit), send, hold });
+        if (rust) busy = r.busy; if (r.what === 'failed' && (rust ? rustOutOfReach : outOfReach)(r.undone)) throw new Error(`stopped at ${n}: ${r.undone} The tasks before it are kept.`);
         break;
       }
       r = await brain.turn({ use: agent, folder, text: TASKS[n].ask(url, file), fresh: true, signal: AbortSignal.any([AbortSignal.timeout(limit), leave.signal]), send });
@@ -109,7 +112,7 @@ async function measure(name) {
     keepWhole(WHOLE, { v: 1, run, held: 'page', name, model: row.model, task: n, time, ok, end: row.end, site: got, whole: whole.end(said) });
     console.log(`${ok ? 'PASS' : 'FAIL'} ${(auto ? `auto: ${row.model.split('/').pop()}` : name.split('/').pop()).padEnd(28)} ${n.padEnd(7)} ${(row.ms / 1000).toFixed(0).padStart(3)} s ${String(row.steps).padStart(3)} steps ${row.bad ? `${row.bad} went wrong` : ''}${row.end !== 'answered' ? ` [${row.end}${row.why ? `: ${row.why}` : ''}]` : ''}${ok ? '' : `  site got ${JSON.stringify(got).slice(0, 160)}`}`);
   }
-  await brain?.close(); hands.close();
+  await brain?.close(); hands.close(); server?.close();
 }
 const clean = () => { for (const f of ends.splice(0)) try { f(); } catch {} };
 process.on('SIGINT', () => { clean(); process.exit(130); }); process.on('SIGTERM', () => { clean(); process.exit(143); });

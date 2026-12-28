@@ -69,6 +69,25 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - `busy`: milliseconds waited because the provider allowed no more just then; they are part of `ms`. `tokens`: what it used.
 - Without a model: `node dev/fake-model.mjs` is a stand-in that knows `read` and `shop`.
 
+### The Rust server (what Linux ships)
+
+`own:` measures the older JavaScript loop. For the Rust server in `core/`: build it, then use `own-rust:`, with the same key or address.
+
+```bash
+cargo build --manifest-path core/Cargo.toml --locked --bins
+ORBIT_BENCH_KEY=… node dev/bench/run.mjs own-rust:MODEL --times 3
+```
+
+- `report.mjs` shows it apart from `own:`. A build older than its source is refused. `ORBIT_WIRE_SERVER` names another build.
+- It gets an empty home and none of your settings. Its calls go through the same gate, in `dev/bench/held-fa.mjs`, before fastagent.
+- **A no ends its task.** Orbit asks before opening an address, filling a form or taking a screenshot. When the benchmark says no, the Rust server stops, as in everyday use. The older loop is told and may go on. So a model that strays loses more here.
+- Its web search finds nothing here: the words must not leave the computer. A search counts as a step that went wrong.
+- A task whose words are answered instead of done fails, and `why` says so.
+- `steps`, `bad`, `think` and `act` come from the server's own record. Its own look after a step isn't counted. `think` includes starting fastagent, for each task. `tokens` are missing because the server doesn't tell them, and so are calls that ran nothing (broken arguments, an unknown tool).
+- `bench-runs/` has what went through fastagent's gate and the last words, as for an agent, with Orbit's own looks among them.
+- The model is reached directly, not through a proxy of yours.
+- Tried with stand-ins only, not yet with a real model or the real fastagent.
+
 ### A way that is used again (the memory's first test)
 
 `ORBIT_BENCH_KEY=… node dev/bench/again.mjs own:MODEL`, with `--tasks`, `--times`, `--keep way.json` and `--way way.json` (a strong model finds the way, a weak one uses it).
