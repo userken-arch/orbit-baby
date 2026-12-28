@@ -7,3 +7,5 @@ The starting core passed 49 tests plus the delayed OpenCode cancellation test, a
 The six app unit tests passed. For task routing, the original Rust loop misclassified 13 of the 57 question fixtures as actions. The revised Rust and JS routes agree on all 100 cases in `core/tests/routes.json`.
 
 Restored the own-key loop's page feedback, playback checks, bounded provider retries, single-call validation and treatment of older screenshots. The JS reference passed seven wire checks. Rust initially failed three (page feedback, unverified send with media, smaller token limit), then passed all seven. The core passed 55 normal tests. These are synthetic responses, with no claims about live models.
+
+Agent review and recovery. Six new panel tests cover parallel questions, withdrawal, changes during review, unsupported Codex permissions and session recovery. Rust passed 61 normal core tests. Startup uses 20 seconds per ACP handshake in the app and the existing two-second fixture deadline in the wire driver.

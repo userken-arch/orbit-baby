@@ -68,16 +68,34 @@ fn start(b: &Value, fresh: bool) -> Result<Session, String> {
             }
             let route = agent == "opencode" && config::var("ORBIT_ROUTER") != "off";
             thread::spawn(move || {
-                acp::serve(cmd, &dir, json!([spec]), resume, route, rx, move |m| {
-                    let _ = tx.send(m);
-                })
+                acp::serve(
+                    cmd,
+                    acp::Start {
+                        folder: &dir,
+                        servers: json!([spec]),
+                        resume,
+                        route,
+                        timeout: Duration::from_secs(20),
+                    },
+                    rx,
+                    move |m| {
+                        let _ = tx.send(m);
+                    },
+                )
             });
         }
     }
     let up = recv
         .recv_timeout(Duration::from_secs(45))
         .map_err(|_| "Agent did not start. Check the CLI login.")?;
+    if up["missing_session"] == true {
+        config::store("session.json", &Value::Null)?;
+        return Err("The earlier session is unavailable. Nothing was sent. Your next request starts a new session.".into());
+    }
     if up["up"] != true {
+        if let Some(message) = up["message"].as_str() {
+            return Err(message.into());
+        }
         return Err("Agent failed to start. Check its login and working folder.".into());
     }
     if up["session"].is_string() {
@@ -160,7 +178,7 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
     let mut stopped = None;
     let mut last = Instant::now();
     let mut refusals = 0;
-    let mut pending = None;
+    let mut pending = std::collections::VecDeque::new();
     loop {
         if stopped.is_none() && p.stopped() {
             send(json!({"type":"stop"}))?;
@@ -171,7 +189,7 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
         {
             return Err("Agent timed out.".into());
         }
-        let event = if let Some(v) = pending.take() {
+        let event = if let Some(v) = pending.pop_front() {
             v
         } else {
             match s.recv.recv_timeout(Duration::from_millis(50)) {
@@ -194,14 +212,29 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
                 } else {
                     text(&event, "text").to_owned()
                 };
-                let allow = p.review(who, &label, || match s.recv.try_recv() {
-                    Ok(v) => {
-                        pending = Some(v);
-                        false
+                // Progress for another step does not withdraw this question.
+                // A matching close, final reply or connection loss does.
+                let mut withdrawn = false;
+                let allow = p.review(who, &label, || loop {
+                    match s.recv.try_recv() {
+                        Ok(v) => {
+                            if matches!(text(&v, "type"), "status" | "progress" | "accepted") {
+                                continue;
+                            }
+                            withdrawn = matches!(text(&v, "type"), "reply" | "up")
+                                || v["type"] == "ask_closed" && v["id"] == event["id"];
+                            pending.push_back(v);
+                            if withdrawn || pending.len() >= 128 {
+                                return false;
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Empty) => return true,
+                        Err(mpsc::TryRecvError::Disconnected) => return false,
                     }
-                    Err(mpsc::TryRecvError::Empty) => true,
-                    _ => false,
                 });
+                if withdrawn {
+                    continue;
+                }
                 if !allow {
                     refusals += 1
                 }

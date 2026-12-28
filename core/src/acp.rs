@@ -115,46 +115,64 @@ fn read_provider(child: &mut Child) -> (ChildStdin, Receiver<Value>) {
     (child.stdin.take().expect("provider stdin"), rx)
 }
 
+fn cancel(out: &mut ChildStdin, id: &Value) {
+    let _ = writeln!(
+        out,
+        "{}",
+        json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+    );
+}
+
+pub struct Start<'a> {
+    pub folder: &'a std::path::Path,
+    pub servers: Value,
+    pub resume: Option<String>,
+    pub route: bool,
+    pub timeout: Duration,
+}
+
 fn rpc(
     input: &mut ChildStdin,
     rx: &Receiver<Value>,
     seq: &mut u64,
     method: &str,
     params: Value,
-) -> Option<Value> {
+    timeout: Duration,
+) -> Result<Value, i64> {
     *seq += 1;
     let id = *seq;
-    if writeln!(
+    writeln!(
         input,
         "{}",
-        json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})
+        json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
     )
-    .is_err()
-        || input.flush().is_err()
-    {
-        return None;
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    .map_err(|_| 0)?;
+    let deadline = Instant::now() + timeout;
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let Ok(message) = rx.recv_timeout(left) else {
-            return None;
-        };
-        if message.get("id").and_then(Value::as_u64) == Some(id) {
-            return message.get("result").cloned();
+        let left = deadline.saturating_duration_since(Instant::now());
+        let m = rx.recv_timeout(left).map_err(|_| 0)?;
+        if m.get("method").is_some() {
+            // Session load can replay old messages. Never act on them.
+            if let Some(rid) = m.get("id") {
+                cancel(input, rid);
+            }
+        } else if m["id"] == id {
+            return m
+                .get("result")
+                .cloned()
+                .ok_or_else(|| m["error"]["code"].as_i64().unwrap_or_default());
         }
     }
 }
 
-pub fn serve(
-    mut cmd: Command,
-    folder: &std::path::Path,
-    servers: Value,
-    resume: Option<String>,
-    route: bool,
-    in_rx: Receiver<Value>,
-    emit: impl Fn(Value),
-) {
+pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: impl Fn(Value)) {
+    let Start {
+        folder,
+        servers,
+        resume,
+        route,
+        timeout,
+    } = start;
     let Ok(mut provider) = cmd
         .current_dir(folder)
         .stdin(Stdio::piped())
@@ -174,9 +192,11 @@ pub fn serve(
         &mut seq,
         "initialize",
         json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"orbit-baby","title":"Orbit Baby","version":"1"}}),
+        timeout,
     );
     if initialized
         .as_ref()
+        .ok()
         .and_then(|v| v["protocolVersion"].as_u64())
         != Some(1)
     {
@@ -190,7 +210,14 @@ pub fn serve(
     let can_resume = init
         .pointer("/agentCapabilities/sessionCapabilities/resume")
         .is_some_and(Value::is_object);
-    let (session, settings) = if let Some(id) = resume.filter(|_| can_load || can_resume) {
+    let resuming = resume.is_some();
+    let started = if let Some(id) = resume {
+        if !can_load && !can_resume {
+            emit(json!({"type":"up","up":false,"missing_session":true}));
+            let _ = provider.kill();
+            let _ = provider.wait();
+            return;
+        }
         rpc(
             &mut out,
             &rx,
@@ -201,6 +228,7 @@ pub fn serve(
                 "session/load"
             },
             json!({"cwd":cwd,"sessionId":id,"mcpServers":servers}),
+            timeout,
         )
         .map(|v| (id, v))
     } else {
@@ -210,16 +238,27 @@ pub fn serve(
             &mut seq,
             "session/new",
             json!({"cwd":cwd,"mcpServers":servers}),
+            timeout,
         )
         .map(|v| (crate::text(&v, "sessionId").to_owned(), v))
-    }
-    .unwrap_or_default();
-    if session.is_empty() {
-        emit(json!({"type":"up","up":false}));
-        let _ = provider.kill();
-        let _ = provider.wait();
-        return;
-    }
+    };
+    let (session, settings) = match started {
+        Ok((session, settings)) if !session.is_empty() => (session, settings),
+        failed => {
+            let code = failed.err();
+            let message = if code == Some(-32000) {
+                "Open the agent in a terminal and sign in, then try again."
+            } else {
+                "The agent could not open the session. Check its login and working folder."
+            };
+            emit(
+                json!({"type":"up","up":false,"missing_session":resuming && code==Some(-32002),"message":message}),
+            );
+            let _ = provider.kill();
+            let _ = provider.wait();
+            return;
+        }
+    };
     emit(json!({"type":"up","up":true,"session":session}));
     let mut router = if route {
         Router::new(&settings, crate::activity::state_dir())
@@ -229,6 +268,7 @@ pub fn serve(
     let mut words = String::new();
     let mut dispatch = false;
     let mut prompt_id: Option<u64> = None;
+    let mut queued = std::collections::VecDeque::<Value>::new();
     let mut ask_id: Option<Value> = None;
     let mut pending_call = String::new();
     let mut stopping = None;
@@ -283,6 +323,9 @@ pub fn serve(
             Ok(v) => Some(Input::User(v)),
             Err(mpsc::TryRecvError::Disconnected) => Some(Input::Closed),
             Err(mpsc::TryRecvError::Empty) if dispatch => Some(Input::Dispatch),
+            Err(mpsc::TryRecvError::Empty) if ask_id.is_none() && !queued.is_empty() => {
+                queued.pop_front().map(Input::Acp)
+            }
             Err(mpsc::TryRecvError::Empty) => match rx.try_recv() {
                 Ok(v) => Some(Input::Acp(v)),
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -408,6 +451,9 @@ pub fn serve(
                             );
                             let _ = out.flush();
                         }
+                        for request in queued.drain(..) {
+                            cancel(&mut out, &request["id"]);
+                        }
                         active_question = None;
                         allow_option = None;
                         reject_option = None;
@@ -466,6 +512,22 @@ pub fn serve(
                         }
                         prompt_id = None;
                         dispatch = true;
+                    }
+                    continue;
+                }
+                if message["method"] == "$/cancel_request" {
+                    let rid = &message["params"]["requestId"];
+                    if ask_id.as_ref() == Some(rid) {
+                        cancel(&mut out, rid);
+                        ask_id = None;
+                        if let (Some(turn), Some(question)) = (active_turn, active_question.take())
+                        {
+                            let _ = machine.answer(turn, question, false);
+                        }
+                        emit(json!({"type":"ask_closed","id":question_id.take()}));
+                    } else if let Some(i) = queued.iter().position(|m| m["id"] == *rid) {
+                        queued.remove(i);
+                        cancel(&mut out, rid);
                     }
                     continue;
                 }
@@ -536,6 +598,24 @@ pub fn serve(
                         let _ = out.flush();
                         continue;
                     }
+                    if refused
+                        || call_id.is_empty()
+                        || router.as_ref().is_some_and(|r| r.cancelling)
+                    {
+                        cancel(&mut out, &message["id"]);
+                        continue;
+                    }
+                    if ask_id.is_some() {
+                        if queued.len() >= 32
+                            || ask_id.as_ref() == Some(&message["id"])
+                            || queued.iter().any(|r| r["id"] == message["id"])
+                        {
+                            cancel(&mut out, &message["id"]);
+                        } else {
+                            queued.push_back(message);
+                        }
+                        continue;
+                    }
                     let Some(question) = machine.ask(turn) else {
                         let _ = writeln!(
                             out,
@@ -554,7 +634,10 @@ pub fn serve(
                     allow_option = yes.into_iter().next();
                     reject_option = no;
                     edits.remember(folder, &call["content"]);
-                    let cmd = crate::text(&call["rawInput"], "command");
+                    let cmd = call["rawInput"]["command"]
+                        .as_str()
+                        .or_else(|| call["rawInput"]["code"].as_str())
+                        .unwrap_or_default();
                     if let Ok(text) = approval_text(call).and_then(|s| edits.show(folder, cmd, s)) {
                         emit(json!({"type":"ask","id":id,"text":text}));
                     } else {
@@ -620,12 +703,21 @@ pub fn serve(
                         "agent_thought_chunk" => emit(json!({"type":"status","text":"Thinking"})),
                         "tool_call" | "tool_call_update" => {
                             if let Some(id) = update["toolCallId"].as_str() {
-                                if active_question.is_some()
-                                    && pending_call == id
-                                    && ["rawInput", "content", "locations", "title", "kind", "name"]
+                                let changed =
+                                    ["rawInput", "content", "locations", "title", "kind", "name"]
                                         .iter()
-                                        .any(|k| update.get(*k).is_some())
-                                {
+                                        .any(|k| update.get(*k).is_some());
+                                if changed {
+                                    queued.retain(|request| {
+                                        if request["params"]["toolCall"]["toolCallId"] == id {
+                                            cancel(&mut out, &request["id"]);
+                                            false
+                                        } else {
+                                            true
+                                        }
+                                    });
+                                }
+                                if active_question.is_some() && pending_call == id && changed {
                                     if let Some(q) = active_question.take() {
                                         let _ = machine.answer(active_turn.unwrap(), q, false);
                                     }
@@ -660,6 +752,9 @@ pub fn serve(
                     }
                 } else if message.get("id").and_then(Value::as_u64) == prompt_id {
                     stopping = None;
+                    for request in queued.drain(..) {
+                        cancel(&mut out, &request["id"]);
+                    }
                     prompt_id = None;
                     if let Some(rpc_id) = ask_id.take() {
                         let _ = writeln!(
@@ -689,6 +784,10 @@ pub fn serve(
                         "Stopped.".to_owned()
                     } else if refused {
                         "You said no, so it stopped there.".to_owned()
+                    } else if message["error"]["code"] == -32000 {
+                        "Open the agent in a terminal and sign in, then try again.".into()
+                    } else if message["result"]["stopReason"] == "max_tokens" {
+                        "The agent hit its output limit. Ask it to continue.".into()
                     } else if message["result"]["stopReason"] == "end_turn"
                         && !reply_text.trim().is_empty()
                     {

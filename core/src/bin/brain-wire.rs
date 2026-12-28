@@ -25,10 +25,13 @@ fn main() {
     });
     orbit_core::acp::serve(
         cmd,
-        tmp.path(),
-        serde_json::json!([]),
-        None,
-        false,
+        orbit_core::acp::Start {
+            folder: tmp.path(),
+            servers: serde_json::json!([]),
+            resume: None,
+            route: false,
+            timeout: std::time::Duration::from_secs(2),
+        },
         rx,
         |value| {
             println!("{value}");

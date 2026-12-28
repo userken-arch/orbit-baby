@@ -1,7 +1,7 @@
 //! Codex app-server JSON-RPC. Approval decisions are never stored for another request.
 use crate::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, BufRead, BufReader, Write},
     path::PathBuf,
     process::{ChildStdin, Command, Stdio},
@@ -21,6 +21,13 @@ fn rpc(
             .recv_timeout(Duration::from_secs(20))
             .map_err(io::Error::other)?;
         if m["id"] == id && m.get("method").is_none() {
+            if method == "thread/resume"
+                && ["no rollout", "not found", "does not exist"]
+                    .iter()
+                    .any(|w| text(&m["error"], "message").to_lowercase().contains(w))
+            {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "Session gone"));
+            }
             return m
                 .get("result")
                 .cloned()
@@ -63,6 +70,17 @@ pub fn serve(
             json!({"clientInfo":{"name":"orbit","version":"1"},"capabilities":{"experimentalApi":true}}),
         )?;
         writeln!(out, "{}", json!({"method":"initialized"}))?;
+        let account = rpc(
+            &mut out,
+            &rx,
+            2,
+            "account/read",
+            json!({"refreshToken":false}),
+        )?;
+        if account["requiresOpenaiAuth"] == true && account["account"].is_null() {
+            let _ = emit.send(json!({"type":"up","up":false,"message":"Run codex login in a terminal, then try again."}));
+            return Ok(());
+        }
         let reviewer = if auto { "auto_review" } else { "user" };
         let mut opts = json!({"cwd":dir,"approvalsReviewer":reviewer,"config":{"mcp_servers.fastagent":{"command":bridge["command"],"args":bridge["args"],"tool_timeout_sec":660}}});
         let method = if let Some(id) = resume {
@@ -71,18 +89,28 @@ pub fn serve(
         } else {
             "thread/start"
         };
-        let state = rpc(&mut out, &rx, 2, method, opts)?;
+        let state = match rpc(&mut out, &rx, 3, method, opts) {
+            Ok(state) => state,
+            Err(e) if method == "thread/resume" && e.kind() == io::ErrorKind::NotFound => {
+                let _ = emit.send(json!({"type":"up","up":false,"missing_session":true}));
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         let id = state["thread"]["id"]
             .as_str()
             .ok_or_else(|| io::Error::other("no thread"))?;
         let send = |v| emit.send(v).map_err(|_| io::Error::other("closed"));
         send(json!({"type":"up","up":true,"session":id}))?;
-        let mut seq = 2u64;
+        let mut seq = 3u64;
         let mut turn = String::new();
         let mut last = String::new();
         let mut edits = crate::scripts::Edits::default();
         let mut items = HashMap::<String, Value>::new();
-        let mut pending = None::<(String, Value, String, Value)>;
+        let mut pending = None::<Approval>;
+        let mut queued = VecDeque::<Value>::new();
+        let mut stopping = false;
+        let mut refused = false;
         loop {
             match input.try_recv() {
                 Ok(m) => match text(&m, "type") {
@@ -100,10 +128,22 @@ pub fn serve(
                         }
                         let v = rpc(&mut out, &rx, seq, "turn/start", p)?;
                         turn = text(&v["turn"], "id").into();
+                        if turn.is_empty() {
+                            return Err(io::Error::other("missing turn id"));
+                        }
+                        stopping = false;
+                        refused = false;
                         last.clear();
                         items.clear();
                     }
-                    "stop" => {
+                    "stop" if !turn.is_empty() => {
+                        stopping = true;
+                        if let Some(q) = pending.take() {
+                            q.finish(&mut out, &send, false)?;
+                        }
+                        for request in queued.drain(..) {
+                            deny(&mut out, &request)?;
+                        }
                         seq += 1;
                         writeln!(
                             out,
@@ -111,22 +151,25 @@ pub fn serve(
                             json!({"id":seq,"method":"turn/interrupt","params":{"threadId":id,"turnId":turn}})
                         )?;
                     }
-                    "answer"
-                        if pending
-                            .as_ref()
-                            .is_some_and(|(qid, _, _, _)| m["id"] == *qid) =>
-                    {
-                        let (qid, rid, kind, params) = pending.take().unwrap();
-                        let result = decision(&kind, &params, m["allow"] == true);
-                        writeln!(out, "{}", json!({"id":rid,"result":result}))?;
-                        send(json!({"type":"ask_closed","id":qid}))?;
+                    "answer" if !stopping && pending.as_ref().is_some_and(|q| m["id"] == q.id) => {
+                        let allow = m["allow"] == true;
+                        refused |= !allow;
+                        pending.take().unwrap().finish(&mut out, &send, allow)?;
                     }
                     _ => {}
                 },
                 Err(mpsc::TryRecvError::Disconnected) => break,
                 _ => {}
             }
-            let m = match rx.recv_timeout(Duration::from_millis(25)) {
+            let next = if pending.is_none() {
+                queued.pop_front()
+            } else {
+                None
+            };
+            let m = match next
+                .map(Ok)
+                .unwrap_or_else(|| rx.recv_timeout(Duration::from_millis(25)))
+            {
                 Ok(m) => m,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => break,
@@ -139,17 +182,31 @@ pub fn serve(
             }
             if m.get("id").is_some() {
                 let prev = items.get(text(p, "itemId"));
-                let allowed = match kind {
+                let reviewable = match kind {
                     "item/commandExecution/requestApproval" => {
-                        !text(p, "command").is_empty() && p["kind"] != "writeStdin"
+                        !text(p, "command").trim().is_empty()
+                            && (p["kind"].is_null() || p["kind"] == "command")
                     }
                     "item/fileChange/requestApproval" => {
-                        prev.is_some_and(|v| v["changes"].is_array())
+                        p["grantRoot"].is_null()
+                            && prev.is_some_and(|item| {
+                                item["type"] == "fileChange"
+                                    && item["changes"].as_array().is_some_and(|changes| {
+                                        !changes.is_empty()
+                                            && changes.iter().all(|c| {
+                                                !text(c, "path").is_empty() && c["diff"].is_string()
+                                            })
+                                    })
+                            })
                     }
-                    "item/permissions/requestApproval" => p["permissions"].is_object(),
-                    "mcpServer/elicitation/request" => {
-                        p["_meta"]["codex_approval_kind"] == "mcp_tool_call"
-                            && p["_meta"]["tool_params"].is_object()
+                    "item/permissions/requestApproval" => reviewable_permissions(&p["permissions"]),
+                    "mcpServer/elicitation/request" => reviewable_tool(p),
+                    "item/tool/requestUserInput" => {
+                        writeln!(out, "{}", json!({"id":m["id"],"result":{"answers":{}}}))?;
+                        send(
+                            json!({"type":"progress","text":"Codex needs text input. Please answer in your next message."}),
+                        )?;
+                        continue;
                     }
                     _ => {
                         writeln!(
@@ -160,17 +217,25 @@ pub fn serve(
                         continue;
                     }
                 };
-                if !allowed
-                    || pending.is_some()
+                if !reviewable
+                    || stopping
+                    || refused
                     || turn.is_empty()
                     || p["threadId"] != id
                     || p["turnId"] != turn
                 {
-                    writeln!(
-                        out,
-                        "{}",
-                        json!({"id":m["id"],"result":decision(kind,p,false)})
-                    )?;
+                    deny(&mut out, &m)?;
+                    continue;
+                }
+                if let Some(current) = &pending {
+                    if queued.len() >= 32
+                        || current.rpc == m["id"]
+                        || queued.iter().any(|r| r["id"] == m["id"])
+                    {
+                        deny(&mut out, &m)?;
+                    } else {
+                        queued.push_back(m);
+                    }
                     continue;
                 }
                 let qid = uuid::Uuid::new_v4().to_string();
@@ -186,11 +251,35 @@ pub fn serve(
                     continue;
                 };
                 send(json!({"type":"ask","id":qid,"text":label}))?;
-                pending = Some((qid, m["id"].clone(), kind.into(), p.clone()));
+                pending = Some(Approval {
+                    id: qid,
+                    rpc: m["id"].clone(),
+                    kind: kind.into(),
+                    params: p.clone(),
+                });
                 continue;
             }
             if p["threadId"] != id || turn.is_empty() {
                 continue;
+            }
+            if matches!(kind, "item/started" | "item/completed")
+                && p["turnId"] == turn
+                && item["id"].is_string()
+            {
+                if pending
+                    .as_ref()
+                    .is_some_and(|q| q.params["itemId"] == item["id"])
+                {
+                    pending.take().unwrap().finish(&mut out, &send, false)?;
+                }
+                let mut i = 0;
+                while i < queued.len() {
+                    if queued[i]["params"]["itemId"] == item["id"] {
+                        deny(&mut out, &queued.remove(i).unwrap())?;
+                    } else {
+                        i += 1;
+                    }
+                }
             }
             match kind {
                 "item/started" if p["turnId"] == turn => {
@@ -201,21 +290,38 @@ pub fn serve(
                 "item/completed" if p["turnId"] == turn && item["type"] == "agentMessage" => {
                     last = text(item, "text").into();
                 }
-                "serverRequest/resolved"
-                    if pending
-                        .as_ref()
-                        .is_some_and(|(_, rid, _, _)| *rid == p["requestId"]) =>
-                {
-                    send(json!({"type":"ask_closed","id":pending.take().unwrap().0}))?;
+                "serverRequest/resolved" => {
+                    if pending.as_ref().is_some_and(|q| q.rpc == p["requestId"]) {
+                        send(json!({"type":"ask_closed","id":pending.take().unwrap().id}))?;
+                    }
+                    queued.retain(|r| r["id"] != p["requestId"]);
                 }
                 "turn/completed" if p["turn"]["id"] == turn => {
-                    let ok = p["turn"]["status"] == "completed";
+                    if let Some(q) = pending.take() {
+                        q.finish(&mut out, &send, false)?;
+                    }
+                    for request in queued.drain(..) {
+                        deny(&mut out, &request)?;
+                    }
+                    let ok = p["turn"]["status"] == "completed" && !stopping;
+                    if !ok {
+                        last = match p["turn"]["error"]["codexErrorInfo"].as_str() {
+                            Some("unauthorized") => {
+                                "Run codex login in a terminal, then try again."
+                            }
+                            Some("usageLimitExceeded") => {
+                                "Codex has reached its usage limit. Try again later."
+                            }
+                            _ if stopping => "Stopped.",
+                            _ => "Codex could not finish this request.",
+                        }
+                        .into();
+                    }
                     if last.is_empty() {
                         last = if ok { "Done." } else { "Codex stopped." }.into()
                     }
                     send(json!({"type":"reply","text":last,"failed":!ok}))?;
                     turn.clear();
-                    pending = None;
                 }
                 _ => {}
             }
@@ -226,13 +332,75 @@ pub fn serve(
     let _ = child.wait();
     result
 }
+struct Approval {
+    id: String,
+    rpc: Value,
+    kind: String,
+    params: Value,
+}
+
+impl Approval {
+    fn finish(
+        self,
+        out: &mut ChildStdin,
+        send: impl Fn(Value) -> io::Result<()>,
+        allow: bool,
+    ) -> io::Result<()> {
+        let result = decision(&self.kind, &self.params, allow);
+        writeln!(out, "{}", json!({"id":self.rpc,"result":result}))?;
+        send(json!({"type":"ask_closed","id":self.id}))
+    }
+}
+
+fn deny(out: &mut ChildStdin, request: &Value) -> io::Result<()> {
+    let result = decision(text(request, "method"), &request["params"], false);
+    writeln!(out, "{}", json!({"id":request["id"],"result":result}))
+}
+fn reviewable_permissions(p: &Value) -> bool {
+    let Some(obj) = p.as_object() else {
+        return false;
+    };
+    if obj
+        .keys()
+        .any(|k| !matches!(k.as_str(), "network" | "fileSystem"))
+    {
+        return false;
+    }
+    p["network"]["enabled"] == true
+        || ["read", "write", "entries"].iter().any(|key| {
+            p["fileSystem"][*key]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        })
+}
+
+fn reviewable_tool(p: &Value) -> bool {
+    if p["mode"] != "form"
+        || !p["requestedSchema"]["required"].is_null()
+            && !p["requestedSchema"]["required"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        || p["_meta"]["codex_approval_kind"] != "mcp_tool_call"
+        || !p["_meta"]["tool_params"].is_object()
+    {
+        return false;
+    }
+    let server = text(p, "serverName");
+    let prefix = format!("Allow the {server} MCP server to run tool \"");
+    !server.is_empty()
+        && text(p, "message")
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix("\"?"))
+            .is_some_and(|tool| !tool.is_empty() && !tool.contains('"'))
+}
+
 fn decision(kind: &str, p: &Value, yes: bool) -> Value {
     match kind {
         "item/permissions/requestApproval" => {
             json!({"scope":"turn","permissions":if yes{p["permissions"].clone()}else{json!({})}})
         }
         "mcpServer/elicitation/request" => {
-            json!({"action":if yes{"accept"}else{"decline"},"content":null,"_meta":null})
+            json!({"action":if yes{"accept"}else{"decline"},"content":if yes{json!({})}else{Value::Null},"_meta":null})
         }
         _ => json!({"decision":if yes{"accept"}else{"decline"}}),
     }

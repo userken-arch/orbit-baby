@@ -491,3 +491,203 @@ fn opencode_router_can_be_disabled() {
         .join(".local/state/orbit-baby/router.json")
         .exists());
 }
+
+fn fixture_agent(s: &Server, agent: &str, mode: &str) {
+    let exe = s.home.path().join("bin").join(agent);
+    let (script, env) = match agent {
+        "codex" => (
+            "fake-codex.mjs",
+            format!("FAKE_CODEX_LOG=\"$HOME/agent.log\" FAKE_CODEX={mode}"),
+        ),
+        _ => (
+            "fake-acp.mjs",
+            format!("FAKE_LOG=\"$HOME/agent.log\" FAKE_MODE={mode}"),
+        ),
+    };
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dev")
+        .join(script);
+    fs::write(
+        &exe,
+        format!("#!/bin/sh\nexport {env}\nexec node '{}'\n", src.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        s.post("brain", json!({"use":agent,"folder":"~"})).status(),
+        200
+    );
+}
+
+fn turn(s: &Server, q: &str, mut decide: impl FnMut(&Value) -> bool) -> Vec<Value> {
+    let mut events = vec![];
+    for line in BufReader::new(s.post("ask", json!({"q":q,"act":true}))).lines() {
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let question = &event["question"];
+        if question.is_object() {
+            let b = json!({"id":question["id"],"allow":decide(question)});
+            assert_eq!(s.post("task/answer", b).status(), 200);
+        }
+        events.push(event);
+    }
+    events
+}
+#[test]
+fn provider_can_withdraw_a_question_before_allow() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    let res = s
+        .post("ask", json!({"q":"withdraw","act":true}))
+        .text()
+        .unwrap();
+    let events: Vec<Value> = res
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let q = events.iter().find(|e| e["question"].is_object()).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "question" && e["question"].is_null()));
+    assert_eq!(
+        s.post(
+            "task/answer",
+            json!({"id":q["question"]["id"],"allow":true})
+        )
+        .status(),
+        409
+    );
+    assert!(res.contains("cancelled"));
+}
+
+#[test]
+fn concurrent_requests_are_reviewed_in_order_with_distinct_ids() {
+    for (agent, word) in [("gemini", "two"), ("codex", "two commands")] {
+        let s = Server::start(true);
+        fixture_agent(&s, agent, "load");
+        let mut ids = vec![];
+        let events = turn(&s, word, |q| {
+            let n = ids.len();
+            assert!(q["text"].as_str().unwrap().contains(["one", "two"][n]));
+            ids.push(q["id"].clone());
+            n == 0
+        });
+        assert_eq!(ids.len(), 2, "{agent}");
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|v| v["type"] == "question" && v["question"].is_null())
+                .count(),
+            2
+        );
+        let log = fs::read_to_string(s.home.path().join("agent.log")).unwrap();
+        assert!(log.contains(if agent == "gemini" {
+            "\"optionId\":\"once\""
+        } else {
+            "\"decision\":\"accept\""
+        }));
+        assert!(log.contains(if agent == "gemini" {
+            "\"optionId\":\"reject\""
+        } else {
+            "\"decision\":\"decline\""
+        }));
+    }
+}
+
+#[test]
+fn codex_rejects_unreviewable_requests_and_reports_authentication() {
+    let s = Server::start(true);
+    fixture_agent(&s, "codex", "default");
+    for q in [
+        "stdin",
+        "unknown files",
+        "form",
+        "odd tool",
+        "helper",
+        "grant",
+        "empty change",
+    ] {
+        let events = turn(&s, q, |_| panic!("unexpected approval for {q}"));
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "delta" && text_in(e).contains("decline")),
+            "{q}"
+        );
+    }
+    fixture_agent(&s, "codex", "signed-out");
+    let events = turn(&s, "hello", |_| false);
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "undone" && text_in(e).contains("codex login")));
+}
+fn text_in(v: &Value) -> &str {
+    v["text"]
+        .as_str()
+        .or(v["message"].as_str())
+        .unwrap_or_default()
+}
+
+#[test]
+fn missing_saved_session_is_cleared_without_replaying_the_request() {
+    for (agent, mode) in [("gemini", "load"), ("codex", "default")] {
+        let s = Server::start(true);
+        fixture_agent(&s, agent, mode);
+        let file = s.home.path().join(".config/orbit-baby/session.json");
+        fs::write(
+            &file,
+            json!({"id":"missing","agent":agent,"folder":s.home.path()}).to_string(),
+        )
+        .unwrap();
+        let first = turn(&s, "first", |_| false);
+        assert_eq!(first.last().unwrap()["type"], "undone");
+        assert!(!fs::read_to_string(s.home.path().join("agent.log"))
+            .unwrap()
+            .contains("first"));
+        let next = turn(&s, "hello", |_| false);
+        assert_eq!(next.last().unwrap()["type"], "done", "{agent}");
+        let kept: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(kept["agent"], agent);
+        assert_ne!(kept["id"], "missing");
+    }
+}
+
+#[test]
+fn failed_login_keeps_the_previous_conversation() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "signed-out-load");
+    let file = s.home.path().join(".config/orbit-baby/session.json");
+    let kept = json!({"id":"sess_1","agent":"gemini","folder":s.home.path()});
+    fs::write(&file, kept.to_string()).unwrap();
+    let events = turn(&s, "hello", |_| false);
+    assert_eq!(events.last().unwrap()["type"], "undone");
+    assert!(text_in(events.last().unwrap()).contains("sign in"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap(),
+        kept
+    );
+}
+#[test]
+fn codex_changes_close_the_old_question_and_cannot_reuse_its_answer() {
+    let s = Server::start(true);
+    fixture_agent(&s, "codex", "default");
+    let body = s
+        .post("ask", json!({"q":"changed file","act":true}))
+        .text()
+        .unwrap();
+    let events: Vec<Value> = body
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let q = &events.iter().find(|e| e["question"].is_object()).unwrap()["question"];
+    assert!(text_in(q).contains("original"));
+    assert!(events
+        .iter()
+        .any(|v| v["type"] == "question" && v["question"].is_null()));
+    assert_eq!(
+        s.post("task/answer", json!({"id":q["id"],"allow":true}))
+            .status(),
+        409
+    );
+    assert!(body.contains("decline"));
+}

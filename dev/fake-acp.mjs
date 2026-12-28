@@ -123,10 +123,11 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   const m = JSON.parse(l); log(m);
   const ok = (result) => out({ id: m.id, result }), no = (code, message) => out({ id: m.id, error: { code, message } });
   if (!m.method) { const w = waiting.get(m.id); waiting.delete(m.id); return w?.(m.error || m.result); }
-  if (m.method === 'initialize') return mode === 'mute' ? undefined : ok({ protocolVersion: mode === 'v2' ? 2 : 1, agentCapabilities: { loadSession: mode === 'load', sessionCapabilities: mode === 'resume' ? { resume: {} } : {} } });
+  if (m.method === 'initialize') return mode === 'mute' ? undefined : ok({ protocolVersion: mode === 'v2' ? 2 : 1, agentCapabilities: { loadSession: mode === 'load' || mode === 'signed-out-load', sessionCapabilities: mode === 'resume' ? { resume: {} } : {} } });
   if (m.method === 'session/new') return mode === 'signin' ? no(-32000, 'Authentication required') : ok({ sessionId: SID, configOptions: mode === 'models' ? ((model = process.env.FAKE_MODEL || model), options()) : [{ id: 'model', category: 'model', currentValue: 'fake/one' }] });
   if (m.method === 'session/set_config_option') { model = m.params.value; return ok({ configOptions: options() }); }
   if (m.method === 'session/load' || m.method === 'session/resume') {
+    if (mode === 'signed-out-load') return no(-32000, 'Authentication required');
     if (m.params.sessionId !== SID) return no(-32002, 'Resource not found');
     if (m.method === 'session/load') { update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'old question' } }); say('old answer'); }
     return ok({});

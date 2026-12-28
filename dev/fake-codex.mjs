@@ -25,6 +25,14 @@ const SCENES = {
   'long command': () => got(command(`ls ${'x'.repeat(6000)}; rm -rf ~`)),
   stdin: () => got(command('python3', { kind: 'writeStdin', approvalId: 'a' })),
   files: () => { const id = `f${++n}`; start({ type: 'fileChange', id, status: 'inProgress', changes: [{ path: '/w/a.txt', kind: { type: 'add' }, diff: 'hello' }, { path: '/w/b.txt', kind: { type: 'delete' }, diff: '' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id })); },
+  'changed file': () => {
+    const id = 'changed', file = (diff) => start({ type: 'fileChange', id, changes: [{ path: '/w/x', diff }] });
+    file('original');
+    setTimeout(() => file('different'), 80);
+    return got(ask('item/fileChange/requestApproval', { itemId: id }));
+  },
+  grant: () => { const id = 'grant'; start({ type: 'fileChange', id, changes: [{ path: '/w/x', diff: 'one' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id, grantRoot: '/w' })); },
+  'empty change': () => { const id = 'empty'; start({ type: 'fileChange', id, changes: [] }); return got(ask('item/fileChange/requestApproval', { itemId: id })); },
   'unknown files': () => got(ask('item/fileChange/requestApproval', { itemId: 'nobody' })),
   script: () => { const id = `f${++n}`; start({ type: 'fileChange', id, status: 'inProgress', changes: [{ path: `${process.cwd()}/x.sh`, kind: { type: 'add' }, diff: '+echo marker-from-the-script' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id }), command('bash x.sh')); },
   'long script': () => { const id = `f${++n}`; start({ type: 'fileChange', id, status: 'inProgress', changes: [{ path: `${process.cwd()}/long.sh`, kind: { type: 'add' }, diff: '+x' }] }); return got(ask('item/fileChange/requestApproval', { itemId: id }), command('bash long.sh')); },
