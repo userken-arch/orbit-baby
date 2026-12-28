@@ -53,7 +53,7 @@ an earlier decision, so that Auto can be looked over. The file stays on this com
 - Since 27 December 2026, benchmark fastagent starts with an empty config directory and uses its default approval rules. Only fastagent gets that directory. Earlier results may count fewer questions with godmode on, which also affects timings.
 - It answers questions at once, yes only while a step on the test page is running. `strayed` counts what was refused.
 - Waiting for a person isn't measured. Speed of the free models changes with the hour: compare runs made close together, and success before time.
-- With few tries, small differences are chance. 18 tries (6 tasks, 3 times) is the least to go by.
+- With few tries, small differences are chance. 18 tries (as 6 tasks, 3 times) is the least to go by.
 - `version` ends in `+` when there were changes that weren't committed.
 - An agent that doesn't start is tried three times and then left out, not failed. OpenCode keeps sessions and sign-in in one database for the whole
   computer, and it can be locked. A database of its own (`OPENCODE_DB`) has no sign-in, so it isn't used.

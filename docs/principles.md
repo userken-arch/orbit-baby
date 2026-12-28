@@ -48,7 +48,7 @@ All approved by Ken on 26 December 2026: first 39, one article at a time, then m
 | 11a | default | A model reported a mail as sent by it that the person had sent (`dev/MONITORING.md`) | the benchmark asks the test site, not the model |
 | 11b | decided | The everyday browser holds the person's logins | `dev/bench/run.mjs` starts a browser of its own |
 | 11c | default | [7]: agents called work done after code tests, though it failed for a person; trying it on the screen found those faults | the handoff names the hidden desktop it was tried on |
-| 12a | default, **not built** | [4]: tasks kept back show whether a change helps in general or only on the tasks it was made with | the report shows them apart (to be made) |
+| 12a | default, **built, no tasks yet** | [4]: tasks kept back show whether a change helps in general or only on the tasks it was made with | `dev/bench/run.mjs MODEL --kept-back` shows only how many passed (`test/bench-hold.test.mjs`) |
 | 12b | default | [10]: tasks written first say what "working" means; testing only when to act teaches acting always | the tasks for a feature are older than its code; some pass only if nothing was done |
 | 12c | default | [10]: nobody passing in many tries is mostly a broken task; one test rose from 42% to 95% once its faults were mended | every task was solved once without a model, and the failed tries were read |
 | 13a | default | [7]: a session that builds on something broken makes it worse | the handoff says what the tests gave before the change |
@@ -86,6 +86,21 @@ way: they need a guard or a check, for every model. OpenCode writes some errors 
 
 **Tool names need a line on confusing inputs.** Orbit's benchmark, 26 December 2026, seen on Jais: a bare list of names made it worse, since it filled in `app` for
 web pages; with a line on `app` it took fewer steps. Few tries. Next: again with `--times 3`, and on another model. The line is in `harness/acp.mjs`.
+
+## Workarounds
+
+What makes up for a weakness of some models, read from the code on 28 December 2026 (rule 6). None has been measured with and without yet. What protects the person (Allow,
+`guard`, "never repeat a step that sends") isn't here: it stays when models get better. "Not known" means that nobody wrote down for which model it was made.
+
+| What | Where | For whom | What it costs |
+|---|---|---|---|
+| The tools' names and arguments, before the first words | `note` in `core/src/acp.rs`; `byName` in `dev/reference/harness/acp.mjs` | small models in OpenCode; every OpenCode model gets it | text in every session |
+| Older results cut to 160 characters, older pictures dropped | `append` in `core/src/model/task.rs` | free models with a limit on text per minute; all but Claude | what was cut is gone, hence the next line |
+| The `note` tool | the same file | as above | one more tool to read about, and a step for each note |
+| At most 30 steps and 3 minutes | the same file | not known | a strong model may be stopped in a long task |
+| Ends after three answers in words and no call, or the same failed call twice in a row | the same file | not known | small |
+| "You already made this call. Change approach." | the same file | not known | small; it is also said when repeating was right |
+| At most 500 tokens for an answer, and a tool every time | `core/src/model/transport.rs` | Groq's free tier | long answers are cut |
 
 ## Sources
 
