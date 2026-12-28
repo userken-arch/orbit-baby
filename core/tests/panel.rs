@@ -691,3 +691,132 @@ fn codex_changes_close_the_old_question_and_cannot_reuse_its_answer() {
     );
     assert!(body.contains("decline"));
 }
+
+#[test]
+fn closing_the_parent_ends_the_agent_and_its_helpers_during_review() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "child");
+    let mut reader = BufReader::new(s.post("ask", json!({"q":"folder","act":true})));
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if serde_json::from_str::<Value>(&line).unwrap()["question"].is_object() {
+            break;
+        }
+    }
+    let log = fs::read_to_string(s.home.path().join("agent.log")).unwrap();
+    let pid = |key: &str| {
+        log.lines()
+            .find_map(|l| serde_json::from_str::<Value>(l).unwrap()[key].as_i64())
+            .unwrap() as i32
+    };
+    let agent = pid("started");
+    let helper = pid("child");
+    drop(s);
+    let running = |pid: i32| {
+        fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
+    };
+    for _ in 0..100 {
+        if !running(agent) && !running(helper) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let leaked = (running(agent), running(helper));
+    panic!("agent or helper survived: {leaked:?}");
+}
+
+#[test]
+fn new_ignores_selected_text_and_does_not_contact_the_provider() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    turn(&s, "hello", |_| false);
+    let path = s.home.path().join("agent.log");
+    let res = s
+        .post(
+            "ask",
+            json!({"q":"/new","about":"some selected text","act":true}),
+        )
+        .text()
+        .unwrap();
+    assert!(res.contains("new conversation"));
+    let log = fs::read_to_string(path).unwrap();
+    assert_eq!(log.matches("session/prompt").count(), 1);
+    assert!(!log.contains("selected text"));
+    assert!(serde_json::from_slice::<Value>(
+        &fs::read(s.home.path().join(".config/orbit-baby/session.json")).unwrap()
+    )
+    .unwrap()
+    .is_null());
+}
+#[test]
+fn reconnects_to_a_saved_session_without_sending_replayed_history() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    let path = s.home.path().join(".config/orbit-baby/session.json");
+    fs::write(
+        &path,
+        json!({"id":"sess_1","agent":"gemini","folder":s.home.path()}).to_string(),
+    )
+    .unwrap();
+    let events = turn(&s, "hello", |_| false);
+    let log = fs::read_to_string(s.home.path().join("agent.log")).unwrap();
+    assert!(log.contains("session/load"));
+    assert_eq!(log.matches("session/prompt").count(), 1);
+    assert!(!json!(events).to_string().contains("old answer"));
+    assert!(events.iter().any(|e| text_in(e) == "Hello ✓"));
+}
+#[test]
+fn missing_claude_dependency_only_affects_claude() {
+    let s = Server::start(false);
+    let exe = s.home.path().join("bin/claude");
+    fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        s.post("brain", json!({"use":"claude","folder":"~"}))
+            .status(),
+        200
+    );
+    let reply = turn(&s, "hello", |_| false);
+    let error = text_in(reply.last().unwrap());
+    assert!(error.contains("Node") && error.contains("npm install"));
+    assert_eq!(s.post("brain", json!({"use":"key"})).status(), 200);
+    assert_eq!(
+        turn(&s, "hello", |_| false).last().unwrap()["code"],
+        "no_key"
+    );
+}
+
+#[test]
+fn claude_can_report_its_session_after_the_first_turn() {
+    let s = Server::start(false);
+    for (name, script) in [
+        ("claude", "exit 1"),
+        (
+            "node",
+            r#"case "$1" in */harness/claude-helper.mjs) ;; *) exit 2;; esac
+read setup
+echo '{"type":"up","up":true}'
+read question
+echo '{"type":"reply","text":"hello","session":"late-session"}'
+read more"#,
+        ),
+    ] {
+        let exe = s.home.path().join("bin").join(name);
+        fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(
+        s.post("brain", json!({"use":"claude","folder":"~"}))
+            .status(),
+        200
+    );
+    let events = turn(&s, "hello", |_| false);
+    assert_eq!(events.last().unwrap()["type"], "done");
+    let file = s.home.path().join(".config/orbit-baby/session.json");
+    let kept: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(
+        kept,
+        json!({"agent":"claude","id":"late-session","folder":s.home.path()})
+    );
+}

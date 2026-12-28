@@ -1,8 +1,8 @@
 use crate::{hands::Bridge, server::Panel, *};
 use std::{
-    io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    io::Write,
+    path::PathBuf,
+    process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::Instant,
@@ -14,7 +14,17 @@ pub struct Session {
     recv: Receiver<Value>,
     bridge: Bridge,
 }
-fn start(b: &Value, fresh: bool) -> Result<Session, String> {
+fn save_id(brain: &Value, id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 4096 || id.chars().any(char::is_control) {
+        return Err("The agent supplied an invalid session ID.".into());
+    }
+    config::store(
+        "session.json",
+        &json!({"id":id,"agent":brain["use"],"folder":brain["folder"]}),
+    )
+}
+
+fn start(b: &Value, fresh: bool, p: &Panel) -> Result<Session, String> {
     let agent = text(b, "use");
     let bin = config::program(agent).ok_or("That agent is not installed.")?;
     let dir = PathBuf::from(text(b, "folder"));
@@ -35,11 +45,11 @@ fn start(b: &Value, fresh: bool) -> Result<Session, String> {
     let mut cmd = config::command(agent, &bin);
     match agent {
         "claude" => {
-            let node = config::program("node").ok_or("Claude's SDK needs Node.")?;
+            let node = config::program("node").ok_or(
+                "Claude Code needs Node. Install Node and run npm install in Orbit’s folder.",
+            )?;
             let mut helper = config::command("claude", &node);
-            helper
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../harness/claude-helper.mjs"))
-                .current_dir(&dir);
+            helper.arg(config::claude_helper()?).current_dir(&dir);
             thread::spawn(move || {
                 claude(
                     helper,
@@ -85,9 +95,17 @@ fn start(b: &Value, fresh: bool) -> Result<Session, String> {
             });
         }
     }
-    let up = recv
-        .recv_timeout(Duration::from_secs(45))
-        .map_err(|_| "Agent did not start. Check the CLI login.")?;
+    let until = Instant::now() + Duration::from_secs(65);
+    let up = loop {
+        if p.stopped() {
+            return Err("Stopped.".into());
+        }
+        match recv.recv_timeout(Duration::from_millis(50)) {
+            Ok(v) => break v,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => continue,
+            Err(_) => return Err("Agent did not start. Check its installation and login.".into()),
+        }
+    };
     if up["missing_session"] == true {
         config::store("session.json", &Value::Null)?;
         return Err("The earlier session is unavailable. Nothing was sent. Your next request starts a new session.".into());
@@ -98,11 +116,8 @@ fn start(b: &Value, fresh: bool) -> Result<Session, String> {
         }
         return Err("Agent failed to start. Check its login and working folder.".into());
     }
-    if up["session"].is_string() {
-        config::store(
-            "session.json",
-            &json!({"id":up["session"],"agent":agent,"folder":b["folder"]}),
-        )?
+    if let Some(id) = up["session"].as_str() {
+        save_id(b, id)?;
     }
     Ok(Session {
         brain: b.clone(),
@@ -112,32 +127,34 @@ fn start(b: &Value, fresh: bool) -> Result<Session, String> {
     })
 }
 fn claude(mut cmd: Command, setup: Value, rx: Receiver<Value>, tx: Sender<Value>) {
-    let Ok(mut child) = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+    let Ok((_child, mut input, events)) = process::Process::start(&mut cmd) else {
         return;
     };
-    let mut input = child.stdin.take().unwrap();
-    let reader = child.stdout.take().unwrap();
-    thread::spawn(move || {
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str(&line) {
-                if tx.send(v).is_err() {
+    if writeln!(input, "{setup}").is_err() {
+        return;
+    }
+    loop {
+        match rx.try_recv() {
+            Ok(m) => {
+                if writeln!(input, "{m}").is_err() {
+                    return;
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        match events.recv_timeout(Duration::from_millis(20)) {
+            Ok(m) => {
+                if tx.send(m).is_err() {
                     break;
                 }
             }
-        }
-    });
-    for v in std::iter::once(setup).chain(rx) {
-        if writeln!(input, "{v}").is_err() {
-            break;
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
     drop(input);
-    let _ = child.wait();
+    let _ = events.recv_timeout(Duration::from_millis(300));
 }
 pub fn turn(
     slot: &mut Option<Session>,
@@ -151,17 +168,16 @@ pub fn turn(
         .find(|(id, _)| *id == b["use"])
         .ok_or("Unknown agent")?
         .1;
-    if fresh || q == "/new" || slot.as_ref().is_some_and(|s| s.brain != *b) {
+    if fresh || slot.as_ref().is_some_and(|s| s.brain != *b) {
         slot.take();
         config::store("session.json", &Value::Null)?;
     }
-    if q == "/new" {
-        p.send(json!({"type":"delta","text":"Your next message starts a new conversation."}));
-        return Ok(who.into());
-    }
     p.send(json!({"type":"handoff","goal":q}));
     if slot.is_none() {
-        *slot = Some(start(b, fresh)?)
+        *slot = Some(start(b, fresh, p)?)
+    }
+    if p.stopped() {
+        return Err("Stopped.".into());
     }
     let s = slot.as_mut().unwrap();
     *s.bridge.current.lock().unwrap() = Some(p.clone());
@@ -247,6 +263,12 @@ fn drive(s: &mut Session, p: &Panel, q: &str, who: &str) -> Result<String, Strin
                 }
             }
             "reply" => {
+                // The Claude SDK only learns its ID after starting the first turn.
+                if let Some(id) = event["session"].as_str() {
+                    if save_id(&s.brain, id).is_err() {
+                        p.step("Could not save this session. It may not resume after restart.");
+                    }
+                }
                 if event["failed"] == true {
                     return Err(text(&event, "text").into());
                 }

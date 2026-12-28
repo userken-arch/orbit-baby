@@ -199,6 +199,7 @@ async fn settings(State(a): State<App>, uri: axum::http::Uri, Json(b): Json<Valu
     match result {
         Ok(v) => {
             a.agent.lock().unwrap().take();
+            a.history.lock().unwrap().clear();
             Json(v).into_response()
         }
         Err(e) => invalid(&e),
@@ -279,7 +280,15 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
             a.events
                 .send_modify(|v| v["remote"] = json!({"id":id,"q":q,"fresh":b["fresh"]==true}));
         }
-        let local = if q == "/log" {
+        let local = if q == "/new" {
+            a.agent.lock().unwrap().take();
+            a.history.lock().unwrap().clear();
+            if let Err(e) = config::store("session.json", &Value::Null) {
+                p.send(json!({"type":"undone","message":e}));
+                return;
+            }
+            Some("Your next message starts a new conversation.".to_string())
+        } else if q == "/log" {
             Some(activity::recent())
         } else {
             config::god_command(&q, phone)
@@ -449,6 +458,7 @@ pub fn run() {
             if let Ok(mut s) = stop.agent.try_lock() {
                 s.take();
             }
+            process::shutdown();
             std::process::exit(0);
         });
         let routes = Router::new()

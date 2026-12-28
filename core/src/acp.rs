@@ -1,7 +1,7 @@
 use crate::{router::Router, Phase, QuestionId, TurnId, TurnMachine};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::Write;
+use std::process::{ChildStdin, Command};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -89,32 +89,6 @@ mod tests {
     }
 }
 
-fn read_provider(child: &mut Child) -> (ChildStdin, Receiver<Value>) {
-    let stdout = child.stdout.take().expect("provider stdout");
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        loop {
-            use std::io::Read;
-            let mut line = String::new();
-            match reader.by_ref().take(16_000_001).read_line(&mut line) {
-                Ok(1..=16_000_000) => {}
-                _ => break,
-            }
-
-            if let Ok(value) = serde_json::from_str(&line) {
-                if tx.send(value).is_err() {
-                    break;
-                }
-            }
-        }
-    });
-    if let Some(stderr) = child.stderr.take() {
-        thread::spawn(move || for _ in BufReader::new(stderr).lines() {});
-    }
-    (child.stdin.take().expect("provider stdin"), rx)
-}
-
 fn cancel(out: &mut ChildStdin, id: &Value) {
     let _ = writeln!(
         out,
@@ -173,17 +147,11 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
         route,
         timeout,
     } = start;
-    let Ok(mut provider) = cmd
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let Ok((_provider, mut out, rx)) = crate::process::Process::start(cmd.current_dir(folder))
     else {
         emit(json!({"type":"up","up":false}));
         return;
     };
-    let (mut out, rx) = read_provider(&mut provider);
     let cwd = folder.to_string_lossy();
     let mut seq = 0;
     let initialized = rpc(
@@ -201,8 +169,6 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
         != Some(1)
     {
         emit(json!({"type":"up","up":false}));
-        let _ = provider.kill();
-        let _ = provider.wait();
         return;
     }
     let init = initialized.unwrap();
@@ -214,8 +180,6 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
     let started = if let Some(id) = resume {
         if !can_load && !can_resume {
             emit(json!({"type":"up","up":false,"missing_session":true}));
-            let _ = provider.kill();
-            let _ = provider.wait();
             return;
         }
         rpc(
@@ -254,8 +218,6 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
             emit(
                 json!({"type":"up","up":false,"missing_session":resuming && code==Some(-32002),"message":message}),
             );
-            let _ = provider.kill();
-            let _ = provider.wait();
             return;
         }
     };
@@ -814,6 +776,4 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
             }
         }
     }
-    let _ = provider.kill();
-    let _ = provider.wait();
 }

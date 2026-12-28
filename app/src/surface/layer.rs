@@ -188,7 +188,18 @@ impl Ui {
         self.say(&if wrong { format!("<i>{}</i>", glib::markup_escape_text(said)) } else { answers::markup(said) }); self.keep(said.to_owned());
         self.unread.set(away); self.mood(if away { Mood::Done } else { Mood::Idle }); self.line(if away { said } else { "" }, wrong, if wrong { None } else { Some(12) });
     }
-    fn keep(&self, a: String) { { let mut t = self.turns.borrow_mut(); t.push((self.question.borrow().clone(), a)); let n = t.len(); if n > 6 { t.drain(..n - 6); } } self.seen(); }
+    fn keep(&self, a: String) {
+        let q = self.question.borrow().clone();
+        if q == "/new" {
+            self.turns.borrow_mut().clear();
+        } else if q != "/log" && !q.to_ascii_lowercase().starts_with("/godmode") {
+            let mut turns = self.turns.borrow_mut();
+            turns.push((q, a));
+            let n = turns.len();
+            if n > 6 { turns.drain(..n - 6); }
+        }
+        self.seen();
+    }
     /// Is there a model to ask? Checked each time the panel opens, so a key put in by hand is seen too.
     fn who(self: &Rc<Self>) {
         let (hear, me) = (answers::model(), self.clone());
@@ -216,7 +227,7 @@ impl Ui {
         let (hear, me) = (if who != "key" { answers::behind(&who, &s.folder.text(), s.auto_on.get()) } else if there { answers::behind("key", "", false) } else { answers::keep(&s.key.text(), &t(&s.base), &t(&s.model)) }, self.clone());
         glib::timeout_add_local(Duration::from_millis(30), move || { let r = match hear.try_recv() { Ok(r) => r, Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue, Err(_) => Err("It couldn't be saved.".into()) };
             let s = &me.setup; s.busy.set(false); s.save.set_label("Save");
-            match r { Ok(note) => { s.key.set_text(""); if s.all.get_visible() { me.set_up_over(); } if me.asked.borrow().is_none() { me.say(&format!("<i>{}</i>", glib::markup_escape_text(if note.is_empty() { "Ready. Ask something, or ask for something to be done." } else { &note }))); } me.who(); }
+            match r { Ok(note) => { me.forget(); s.key.set_text(""); if s.all.get_visible() { me.set_up_over(); } if me.asked.borrow().is_none() { me.say(&format!("<i>{}</i>", glib::markup_escape_text(if note.is_empty() { "Ready. Ask something, or ask for something to be done." } else { &note }))); } me.who(); }
                 Err(e) => { s.say(&e); me.panel.set_default_size(-1, -1); } } glib::ControlFlow::Break });
     }
     fn decide(self: &Rc<Self>, allow: bool) {

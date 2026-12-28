@@ -8,6 +8,30 @@ use std::{
 pub fn var(name: &str) -> String {
     env::var(name).unwrap_or_default().trim().to_string()
 }
+// Only use a checkout adjacent to the actual build, never the selected
+// agent folder or a path baked into the build machine's binary.
+pub fn source_root() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let target = exe.parent()?.parent()?;
+    if target.file_name()? != "target" {
+        return None;
+    }
+    let package = target.parent()?;
+    if !matches!(package.file_name()?.to_str()?, "app" | "core") {
+        return None;
+    }
+    Some(package.parent()?.to_path_buf())
+}
+
+pub fn claude_helper() -> Result<PathBuf, String> {
+    let exe = env::current_exe().map_err(|_| "Cannot locate Orbit.")?;
+    let bin = exe.parent().ok_or("Cannot locate Orbit.")?;
+    let mut dirs = vec![bin.to_path_buf(), bin.join("../share/orbit-baby")];
+    dirs.extend(source_root());
+    dirs.into_iter().map(|dir|dir.join("harness/claude-helper.mjs"))
+        .find(|path|path.is_file())
+        .ok_or_else(||"Claude Code needs harness/claude-helper.mjs. Install the helper alongside Orbit and run npm install in its package folder.".into())
+}
 fn home() -> PathBuf {
     PathBuf::from(var("HOME"))
 }
