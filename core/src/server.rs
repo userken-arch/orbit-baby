@@ -43,7 +43,8 @@ struct App {
 #[derive(Clone)]
 pub(crate) struct Panel {
     pub activity: Arc<Mutex<activity::Turn>>,
-    out: Output,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) out: Output,
     remote: Option<Phone>,
     answer: Arc<Mutex<String>>,
     ended: Arc<std::sync::atomic::AtomicBool>,
@@ -270,9 +271,11 @@ async fn follow(State(a): State<App>, uri: axum::http::Uri) -> Response {
 }
 async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
     let (out, response) = channel("application/x-ndjson");
+    let runtime = tokio::runtime::Handle::current();
     thread::spawn(move || {
         let phone = b["from"] == "phone";
         let mut p = Panel {
+            runtime,
             activity: Arc::new(Mutex::new(activity::Turn::new("Orbit", false))),
             answer: Default::default(),
             remote: None,
@@ -364,6 +367,7 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
             model::run(&p, &b, &q, &prompt)
         };
         let stopped = p.stopped();
+        p.ended.store(true, std::sync::atomic::Ordering::SeqCst);
         let summary = p.activity.lock().unwrap().finish(result.is_ok(), stopped);
         if let Some(text) = summary {
             p.send(json!({"type":"delta","text":text}));
@@ -374,7 +378,6 @@ async fn ask(State(a): State<App>, Json(mut b): Json<Value>) -> Response {
             }
             return;
         }
-        p.ended.store(true, std::sync::atomic::Ordering::SeqCst);
         if result.is_ok() {
             let mut history = a.history.lock().unwrap();
             *history = b["history"].as_array().cloned().unwrap_or_default();

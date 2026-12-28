@@ -87,22 +87,31 @@ pub(super) fn eligible(u: &Url) -> bool {
         .iter()
         .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
-pub(super) fn read(mut url: Url, stop: impl Fn() -> bool) -> Option<String> {
+pub(super) fn read(p: &Panel, mut url: Url) -> Option<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     for _ in 0..4 {
-        if stop() || !eligible(&url) {
+        if p.stopped() || !eligible(&url) {
             return None;
         }
         let host = url.host_str()?;
-        let addr = url.socket_addrs(|| None).ok()?;
+        let port = url.port_or_known_default()?;
+        let addr: Vec<_> = p
+            .wait(async {
+                let lookup = tokio::net::lookup_host((host.trim_matches(['[', ']']), port));
+                tokio::time::timeout_at(deadline.into(), lookup).await
+            })
+            .ok()?
+            .ok()?
+            .ok()?
+            .collect();
         if addr.is_empty() || addr.iter().any(|a| !public(a.ip())) {
             return None;
         }
         let left = deadline.checked_duration_since(Instant::now())?;
-        if stop() {
+        if p.stopped() {
             return None;
         }
-        let c = reqwest::blocking::Client::builder()
+        let c = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &addr)
@@ -110,11 +119,7 @@ pub(super) fn read(mut url: Url, stop: impl Fn() -> bool) -> Option<String> {
             .user_agent("orbit-baby/0.1")
             .build()
             .ok()?;
-        let r = c
-            .get(url.clone())
-            .header("Accept", "text/html")
-            .send()
-            .ok()?;
+        let r = p.fetch(c.get(url.clone()).header("Accept", "text/html"))?;
         if r.status().is_redirection() {
             url = url.join(r.headers().get("location")?.to_str().ok()?).ok()?;
             continue;
@@ -130,7 +135,7 @@ pub(super) fn read(mut url: Url, stop: impl Fn() -> bool) -> Option<String> {
         {
             return None;
         }
-        return Some(readable(&bounded(r)?));
+        return Some(readable(&bounded(p, r)?));
     }
     None
 }

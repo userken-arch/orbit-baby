@@ -318,7 +318,7 @@ pub fn save(body: &Value) -> Result<Value, String> {
             "models"
         }
     );
-    let check = p.auth(http(6)?.get(url)).send();
+    let check = http(6)?.get(url).headers(p.headers()?).send();
     let note = match check {
         Ok(r) if matches!(r.status().as_u16(), 401 | 403) => {
             return Err("The provider refused that key.".into())

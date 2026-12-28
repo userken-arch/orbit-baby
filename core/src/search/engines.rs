@@ -46,23 +46,18 @@ fn duck(s: &str) -> Vec<Value> {
         .take(5)
         .collect()
 }
-fn web(c: &Client, q: &str) -> Option<Vec<Value>> {
+fn web(p: &Panel, c: &Client, q: &str) -> Option<Vec<Value>> {
     let base = config::var("ORBIT_BABY_SEARXNG_URL");
     if base.is_empty() {
-        let r = c
-            .post("https://html.duckduckgo.com/html/")
-            .form(&[("q", q)])
-            .send()
-            .ok()?;
-        return Some(duck(&bounded(r)?));
+        let r = p.fetch(
+            c.post("https://html.duckduckgo.com/html/")
+                .form(&[("q", q)]),
+        )?;
+        return Some(duck(&bounded(p, r)?));
     }
     let u = Url::parse(&base).ok()?.join("/search").ok()?;
-    let r = c
-        .get(u)
-        .query(&[("q", q), ("format", "json")])
-        .send()
-        .ok()?;
-    let v: Value = serde_json::from_str(&bounded(r)?).ok()?;
+    let r = p.fetch(c.get(u).query(&[("q", q), ("format", "json")]))?;
+    let v: Value = serde_json::from_str(&bounded(p, r)?).ok()?;
     Some(
         v["results"]
             .as_array()?
@@ -110,15 +105,15 @@ fn rss(s: &str) -> Vec<Value> {
         .take(8)
         .collect()
 }
-fn news(c: &Client, q: &str, recent: bool) -> Vec<Value> {
+fn news(p: &Panel, c: &Client, q: &str, recent: bool) -> Vec<Value> {
     let u = news_url(q, &config::var("ORBIT_BABY_NEWS_EDITION"), recent);
     let retry = recent && u.path() == "/rss/search";
-    let Some(s) = c.get(u).send().ok().and_then(bounded) else {
+    let Some(s) = p.fetch(c.get(u)).and_then(|r| bounded(p, r)) else {
         return vec![];
     };
     let rows = rss(&s);
     if rows.is_empty() && retry {
-        news(c, q, false)
+        news(p, c, q, false)
     } else {
         rows
     }
@@ -142,25 +137,22 @@ fn entity(q: &str) -> String {
     }
     terms[..last].join(" ")
 }
-fn wiki(c: &Client, q: &str) -> Vec<Value> {
+fn wiki(p: &Panel, c: &Client, q: &str) -> Vec<Value> {
     let name = entity(q);
     for query in [q, name.as_str()]
         .into_iter()
         .take(if name.is_empty() || name == q { 1 } else { 2 })
     {
-        let r = c
-            .get("https://en.wikipedia.org/w/api.php")
-            .query(&[
-                ("action", "query"),
-                ("list", "search"),
-                ("srsearch", query),
-                ("format", "json"),
-                ("srlimit", "3"),
-            ])
-            .send();
-        let Some(v) = r
-            .ok()
-            .and_then(bounded)
+        let r = c.get("https://en.wikipedia.org/w/api.php").query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("format", "json"),
+            ("srlimit", "3"),
+        ]);
+        let Some(v) = p
+            .fetch(r)
+            .and_then(|r| bounded(p, r))
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         else {
             break;
@@ -196,18 +188,22 @@ pub(super) fn search(c: &Client, q: &str, p: &Panel) -> Vec<Value> {
     }
     let current = newsy(q);
     if current {
-        let hits = news(c, q, true);
+        let hits = news(p, c, q, true);
         if !hits.is_empty() || p.stopped() {
             return hits;
         }
     }
-    let hits = web(c, q).unwrap_or_default();
+    let hits = web(p, c, q).unwrap_or_default();
     if !hits.is_empty() || p.stopped() {
         return hits;
     }
     thread::scope(|s| {
-        let background = s.spawn(|| wiki(c, q));
-        let mut latest = if current { vec![] } else { news(c, q, false) };
+        let background = s.spawn(|| wiki(p, c, q));
+        let mut latest = if current {
+            vec![]
+        } else {
+            news(p, c, q, false)
+        };
         latest.truncate(4);
         merge(vec![background.join().unwrap_or_default(), latest], 6)
     })

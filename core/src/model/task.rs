@@ -168,10 +168,10 @@ pub(super) fn run(
             return Err("Ran out of time (3 minutes).".into());
         }
         let start = Instant::now();
-        let reply: Value = model
-            .request(p, &system, &messages, Some(&tools))?
-            .json()
-            .map_err(|_| BAD)?;
+        let response = model.request(p, &system, &messages, Some(&tools))?;
+        let reply: Value =
+            serde_json::from_reader(BufReader::new(p.body(response).take(8_000_000)))
+                .map_err(|_| BAD)?;
         elapsed += start.elapsed();
         if p.stopped() {
             return Err("Stopped.".into());

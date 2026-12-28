@@ -1,7 +1,7 @@
 //! Retries stay inside a single provider request. Never restart a tool or
 //! repeat a partially read answer.
 use super::*;
-use reqwest::blocking::Response;
+use reqwest::Response;
 use std::{io::Read, sync::LazyLock, thread, time::Instant};
 
 impl Provider {
@@ -71,12 +71,13 @@ impl Provider {
             .parse::<u64>()
             .unwrap_or(45)
             .clamp(1, 600);
-        let client = http(timeout)?;
+        let client = net::client(timeout)?;
         for attempt in 1..=6 {
             if panel.stopped() {
                 return Err("Stopped.".into());
             }
-            let response = self.auth(client.post(&url)).json(&body).send();
+            let request = client.post(&url).headers(self.headers()?).json(&body);
+            let response = panel.wait(async { request.send().await })?;
             let delay = match response {
                 Ok(r) if r.status().is_success() => return Ok(r),
                 Ok(r) => {
@@ -87,7 +88,7 @@ impl Provider {
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.parse().ok());
                     let mut bytes = Vec::new();
-                    let _ = r.take(4096).read_to_end(&mut bytes);
+                    let _ = panel.body(r).take(4096).read_to_end(&mut bytes);
                     let error = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
                     if let Some(cap) =
                         smaller_limit(&error, body["max_tokens"].as_u64().unwrap_or(0))

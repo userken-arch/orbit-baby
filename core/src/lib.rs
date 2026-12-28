@@ -178,6 +178,7 @@ mod agents;
 mod config;
 mod hands;
 mod model;
+mod net;
 mod process;
 mod route;
 mod router;

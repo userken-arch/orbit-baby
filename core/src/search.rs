@@ -1,10 +1,7 @@
 //! Keyless web research for own-key questions.
 use crate::{server::Panel, *};
 use regex::Regex;
-use reqwest::{
-    blocking::{Client, Response},
-    Url,
-};
+use reqwest::{Client, Response, Url};
 use scraper::{Html, Selector};
 use std::{collections::HashSet, io::Read, sync::LazyLock, thread};
 mod engines;
@@ -27,10 +24,9 @@ fn words(s: &str, min: usize) -> HashSet<String> {
         .map(str::to_lowercase)
         .collect()
 }
-fn bounded(r: Response) -> Option<String> {
+fn bounded(p: &Panel, r: Response) -> Option<String> {
     let mut data = Vec::new();
-    r.error_for_status()
-        .ok()?
+    p.body(r.error_for_status().ok()?)
         .take(1_500_000)
         .read_to_end(&mut data)
         .ok()?;
@@ -166,7 +162,7 @@ pub fn research(
         vec![q.into()]
     } else {
         p.send(json!({"type":"status","message":"Planning the search…"}));
-        m.plan(messages)
+        m.plan(p, messages)
             .as_deref()
             .and_then(parse_queries)
             .unwrap_or_else(|| vec![q.into()])
@@ -181,7 +177,7 @@ pub fn research(
         return Err("Stopped.".into());
     }
     p.send(json!({"type":"notice","message":format!("Searching for {}",queries.join(", "))}));
-    let client = http(7)?;
+    let client = net::client(7)?;
     let lists = thread::scope(|scope| {
         let jobs: Vec<_> = queries
             .iter()
@@ -221,7 +217,7 @@ pub fn research(
         for (url, source) in pages {
             let terms = &words;
             scope.spawn(move || {
-                if let Some(page) = pages::read(url, || p.stopped()) {
+                if let Some(page) = pages::read(p, url) {
                     source["excerpt"] = json!(pages::excerpt(&page, terms, 1600))
                 }
             });

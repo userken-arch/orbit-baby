@@ -165,7 +165,7 @@ async function scripted(t, respond) {
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
-    seen.push(JSON.parse(data));
+    seen.push(req.method === 'GET' ? { search: req.url } : JSON.parse(data));
     respond(res, seen.length);
   });
   server.listen(0, '127.0.0.1');
@@ -173,6 +173,7 @@ async function scripted(t, respond) {
   t.after(() => server.close());
   const base = await startServer(t, {
     ...fixtureEnv(dir), ORBIT_BABY_MODEL: 'fixture', ORBIT_BABY_API_KEY: 'local-test-key',
+    ORBIT_BABY_SEARXNG_URL: 'http://127.0.0.1:' + server.address().port,
     ORBIT_BABY_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1',
   });
   return { base, seen };
@@ -235,4 +236,52 @@ test('a provider output-token limit shrinks only the model request', posix, asyn
   assert.equal(seen.length, 2);
   assert.equal(seen[1].max_tokens, 450);
   assert.deepEqual(seen[1].messages, seen[0].messages);
+});
+
+test('stopping a stalled stream releases the next turn and never retries the partial answer', posix, async (t) => {
+  const { base, seen } = await scripted(t, (r, n) => {
+    r.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (n === 1) r.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+    else r.end('data: {"choices":[{"delta":{"content":"next"}}]}\n\ndata: [DONE]\n\n');
+  });
+  const stop = new AbortController();
+  const response = await fetch(base + '/api/ask', {
+    method: 'POST', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]),
+    headers: { 'content-type': 'application/json', 'x-orbit-token': token },
+    body: JSON.stringify({ q: 'first' }),
+  });
+  let first = '';
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    first += chunk;
+    if (first.includes('partial')) { stop.abort(); break; }
+  }
+  assert.ok(stop.signal.aborted);
+  await delay(100);
+  const events = await ask(base, { q: 'second' });
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), 'next');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].messages.at(-1).content, 'second');
+});
+
+test('a cancelled search releases the panel before search returns', posix, async (t) => {
+  const { base, seen } = await scripted(t, (r, n) => {
+    if (n === 1) r.end(JSON.stringify({ choices: [{ message: { content: '{"queries":["alpha"]}' } }] }));
+    if (n === 2) r.write('{"results":[');
+    if (n === 3) r.end('data: {"choices":[{"delta":{"content":"ready"}}]}\n\ndata: [DONE]\n\n');
+  });
+  const stop = new AbortController();
+  await fetch(base + '/api/ask', {
+    method: 'POST', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]),
+    headers: { 'content-type': 'application/json', 'x-orbit-token': token },
+    body: JSON.stringify({ q: 'alpha', web: true }),
+  });
+  for (let i = 0; i < 200 && seen.length < 2; i++) await delay(10);
+  stop.abort();
+  assert.match(seen[1]?.search, /^\/search\?.*q=alpha/);
+  await delay(100);
+  const events = await ask(base, { q: 'hello' });
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].messages.at(-1).content, 'hello');
 });
