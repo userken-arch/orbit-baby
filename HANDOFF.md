@@ -2,6 +2,7 @@
 
 Give each session its own dated file under [handoff](handoff/) and keep one writer for that file. Add a link to it here.
 
+- [Measure eight free OpenCode models, 28 December 2026](handoff/2026-12-28-local-free.md)
 - [Verify the Linux release on hidden Hyprland, 28 December 2026](handoff/2026-12-28-local-hyprland.md)
 - [Rust migration and cleanup, 28 December 2026](handoff/2026-12-28-rust-finish.md) covers the final migration work and local checks.
 - [Rust backend, 28 December 2026](handoff/2026-12-28-rust.md) covers the Linux switch, checks and remaining differences.
