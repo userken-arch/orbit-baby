@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 struct Server {
-    home: tempfile::TempDir,
+    home: std::sync::Arc<tempfile::TempDir>,
     child: Child,
     url: String,
     client: Client,
@@ -22,9 +22,21 @@ impl Server {
         Self::configured(with_agent, search, "")
     }
     fn configured(with_agent: bool, search: &str, router: &str) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        Self::launch(
+            std::sync::Arc::new(tempfile::tempdir().unwrap()),
+            with_agent,
+            search,
+            router,
+        )
+    }
+    fn launch(
+        home: std::sync::Arc<tempfile::TempDir>,
+        with_agent: bool,
+        search: &str,
+        router: &str,
+    ) -> Self {
         let bin = home.path().join("bin");
-        fs::create_dir(&bin).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         if with_agent {
             let exe = bin.join("codex");
             let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,7 +51,11 @@ impl Server {
         } else {
             bin.display().to_string()
         };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_orbit-server"))
+        let program = std::env::var_os("ORBIT_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_orbit-server").into());
+        let mut child = Command::new(program)
+            .arg("--orbit-server")
+            .current_dir(home.path())
             .env_clear()
             .env("HOME", home.path())
             .env(
@@ -773,7 +789,7 @@ fn reconnects_to_a_saved_session_without_sending_replayed_history() {
     assert!(events.iter().any(|e| text_in(e) == "Hello ✓"));
 }
 #[test]
-fn missing_claude_dependency_only_affects_claude() {
+fn missing_claude_dependency_with_no_node_on_path() {
     let s = Server::start(false);
     let exe = s.home.path().join("bin/claude");
     fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
@@ -786,6 +802,13 @@ fn missing_claude_dependency_only_affects_claude() {
     let reply = turn(&s, "hello", |_| false);
     let error = text_in(reply.last().unwrap());
     assert!(error.contains("Node") && error.contains("npm install"));
+    // A release test runs a copy outside the source tree. Even with Node
+    // available, an omitted helper must not fall back to the build tree.
+    if std::env::var_os("ORBIT_TEST_BINARY").is_some() {
+        fs::copy(&exe, s.home.path().join("bin/node")).unwrap();
+        let reply = turn(&s, "hello", |_| false);
+        assert!(text_in(reply.last().unwrap()).contains("harness/claude-helper.mjs"));
+    }
     assert_eq!(s.post("brain", json!({"use":"key"})).status(), 200);
     assert_eq!(
         turn(&s, "hello", |_| false).last().unwrap()["code"],
@@ -1024,4 +1047,38 @@ fn private_log_cannot_follow_a_link_on_read_or_write() {
         .to_string()
         .contains("private fixture"));
     assert_eq!(fs::read_to_string(&file).unwrap(), sentinel);
+}
+
+#[test]
+fn refusal_and_restart_with_no_node_on_path() {
+    let first = Server::start(false);
+    let home = first.home.clone();
+    let agent = home.path().join("bin/gemini");
+    fs::write(&agent, include_bytes!("fixtures/no-node-acp.sh")).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        first
+            .post("brain", json!({"use":"gemini","folder":"~"}))
+            .status(),
+        200
+    );
+    let events = turn(&first, "review", |_| false);
+    let question = events
+        .iter()
+        .find(|v| v["question"].is_object())
+        .expect("review request");
+    assert!(question["question"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("build fixture"));
+    drop(first);
+    let second = Server::launch(home.clone(), false, "", "");
+    let stale = json!({"id":question["question"]["id"], "allow":true});
+    assert_eq!(second.post("task/answer", stale).status(), 409);
+    let events = turn(&second, "continue", |_| panic!("replayed permission"));
+    assert!(events.iter().any(|v| text_in(v) == "resumed"), "{events:?}");
+    assert_eq!(
+        fs::read_to_string(home.path().join("agent.log")).unwrap(),
+        "new\nreview\nrefused\nload\ncontinue\n"
+    );
 }
