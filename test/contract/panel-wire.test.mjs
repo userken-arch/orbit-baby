@@ -158,3 +158,81 @@ test('installed-agent panel task exposes goal, question and answer over HTTP NDJ
   assert.deepEqual(events.slice(-2).map((e) => e.type), ['delta', 'done']);
   assert.equal(events.at(-2).text, 'Done.');
 });
+
+async function scripted(t, respond) {
+  const dir = await mkdtemp(join(tmpdir(), 'orbit-provider-'));
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    seen.push(JSON.parse(data));
+    respond(res, seen.length);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = await startServer(t, {
+    ...fixtureEnv(dir), ORBIT_BABY_MODEL: 'fixture', ORBIT_BABY_API_KEY: 'local-test-key',
+    ORBIT_BABY_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1',
+  });
+  return { base, seen };
+}
+function tool(res, name, args) {
+  res.end(JSON.stringify({ choices: [{ message: { tool_calls: [{
+    id: 'call-' + name, type: 'function', function: { name, arguments: JSON.stringify(args) },
+  }] } }] }));
+}
+
+test('a refusal ends an own-key task before another model or tool call', posix, async (t) => {
+  const { base, seen } = await scripted(t, (r) => tool(r, 'click', { target: 'Send' }));
+  const events = await ask(base, { q: 'send it', act: true }, async (e) => {
+    if (!e.question) return;
+    const result = await fetch(base + '/api/task/answer', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-orbit-token': token },
+      body: JSON.stringify({ id: e.question.id, allow: false }),
+    });
+    assert.equal(result.status, 200);
+  });
+  assert.ok(events.some((e) => e.question?.text.includes('Send')));
+  assert.equal(events.at(-1).type, 'undone');
+  assert.equal(seen.length, 1);
+});
+
+test('the model sees the page after opening it and cannot claim stopped media is playing', posix, async (t) => {
+  const { base, seen } = await scripted(t, (r, n) => {
+    if (n === 1) return tool(r, 'open', { url: 'https://example.org/' });
+    if (n === 2) return tool(r, 'done', { summary: 'Playing.' });
+    tool(r, 'give_up', { reason: 'No media found.' });
+  });
+  const events = await ask(base, { q: 'play the song', act: true }, async (e) => {
+    if (e.question) await allowOnce(base, e.question.id);
+  });
+  assert.equal(seen.length, 3);
+  assert.match(seen[1].messages.at(-1).content, /Example Domain/);
+  assert.match(seen[2].messages.at(-1).content, /NOT DONE.*playing/);
+  assert.equal(events.at(-1).type, 'undone');
+});
+
+test('a media check after a possible send cannot cause another action', posix, async (t) => {
+  const { base, seen } = await scripted(t, (r, n) => n === 1
+    ? tool(r, 'type', { target: 1, text: 'fixture', submit: true })
+    : tool(r, 'done', { summary: 'Sent.' }));
+  const events = await ask(base, { q: 'send the link and play the song', act: true });
+  assert.equal(seen.length, 2);
+  assert.equal(events.at(-1).type, 'done');
+  assert.match(events.at(-2).text, /couldn.t confirm/);
+});
+
+test('a provider output-token limit shrinks only the model request', posix, async (t) => {
+  const { base, seen } = await scripted(t, (r, n) => {
+    if (n === 1) {
+      r.writeHead(429);
+      r.end('Request too large. Output tokens per minute: Limit 500. Reduce max_tokens.');
+    } else r.end('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n');
+  });
+  const events = await ask(base, { q: 'hello' });
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].max_tokens, 450);
+  assert.deepEqual(seen[1].messages, seen[0].messages);
+});
