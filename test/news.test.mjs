@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newsy, newsURL, parseNewsRSS } from '../server.mjs';
+import { newsy, newsURL, parseNewsRSS } from '../dev/reference/server.mjs';
 
 test('newsy spots news questions only', () => {
   for (const q of ['world news headlines today', 'yes world headlines', 'latest on the Kenya finance bill', "what's happening today"]) assert.ok(newsy(q), q);
@@ -28,7 +28,7 @@ test('parseNewsRSS takes headline, publisher and date, drops the " - Publisher" 
 });
 
 test('entityOf picks the leading proper name of a planned query', async () => {
-  const { entityOf } = await import('../server.mjs');
+  const { entityOf } = await import('../dev/reference/server.mjs');
   assert.equal(entityOf('Shenseea current life 2026'), 'Shenseea');
   assert.equal(entityOf('Bank of Kenya interest rates'), 'Bank of Kenya');
   assert.equal(entityOf('Looze Cannon biography'), 'Looze Cannon');
@@ -36,7 +36,7 @@ test('entityOf picks the leading proper name of a planned query', async () => {
 });
 
 test('entityOf skips a leading question word', async () => {
-  const { entityOf } = await import('../server.mjs');
+  const { entityOf } = await import('../dev/reference/server.mjs');
   assert.equal(entityOf('Who is Shenseea'), 'Shenseea');
   assert.equal(entityOf("What's Tyla doing now"), 'Tyla');
 });

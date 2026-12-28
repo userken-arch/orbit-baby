@@ -12,9 +12,9 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { asksItself, scriptsIn } from './claude.mjs';
-import { createSteps, exited, wrong } from './steps.mjs';
-import { inParts, MAX_ASK, seen } from './words.mjs';
+import { asksItself, scriptsIn } from '../../../harness/claude.mjs';
+import { createSteps, exited, wrong } from '../../../harness/steps.mjs';
+import { inParts, MAX_ASK, seen } from '../../../harness/words.mjs';
 
 const POSIX = process.platform !== 'win32';
 const MAX_LINE = 64_000_000;   // one JSON line: an unterminated one is dropped (and the session ended) past this, never retained without bound

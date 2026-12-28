@@ -19,7 +19,7 @@ import { createRouter } from './harness/router.mjs';
 import { createLog } from './harness/log.mjs';
 import { createChatLink } from './chatlink.mjs';
 import { config as telegramConfig, startTelegram } from './telegram.mjs';
-import { MAX_ASK } from './harness/words.mjs';
+import { MAX_ASK } from '../../harness/words.mjs';
 
 let PORT = Number(process.env.ORBIT_BABY_PORT || 7474);
 const HOST = '127.0.0.1';

@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createChatLink } from '../chatlink.mjs';
-import { linkEvents, state } from '../server.mjs';
+import { createChatLink } from '../dev/reference/chatlink.mjs';
+import { linkEvents, state } from '../dev/reference/server.mjs';
 import { fakeChat } from '../dev/fake-chat.mjs';
 
 const until = async (f, ms = 3000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 10)); } };

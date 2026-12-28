@@ -5,13 +5,13 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { wrong } from './steps.mjs';
+import { wrong } from '../../../harness/steps.mjs';
 import { createWatch } from './watch.mjs';
-import { createClaude, findClaude } from './claude.mjs';
+import { createClaude, findClaude } from '../../../harness/claude.mjs';
 import { createCodex } from './codex.mjs';
 import { summary } from './log.mjs';
 import { AGENTS, createAcp } from './acp.mjs';
-import { MOST_PARTS } from './words.mjs';
+import { MOST_PARTS } from '../../../harness/words.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), WIN = process.platform === 'win32';
 // The whole path, from PATH's absolute entries only: a program named like it in the harness's folder must not be run instead.

@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { createMcp } from '../mcp.mjs';
+import { createMcp } from '../dev/reference/mcp.mjs';
 const fake = fileURLToPath(new URL('../dev/fake-mcp.mjs', import.meta.url));
 const mcp = createMcp({ command: 'node', args: [fake] });
 after(() => mcp.close());

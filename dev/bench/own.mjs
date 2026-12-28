@@ -1,9 +1,9 @@
 // The benchmark's side for a model with a key (Orbit's own loop, agent.mjs), without the person's own key: it is never looked for.
 //   ORBIT_BENCH_KEY=… node dev/bench/run.mjs own:MODEL       a provider's key; without :MODEL, the model Orbit takes for that key
 //   ORBIT_BENCH_URL=http://127.0.0.1:11434/v1 node dev/bench/run.mjs own:MODEL       a server of one's own, with or without a key
-import { runAgent } from '../../agent.mjs';
-import { pickProvider } from '../../brain.mjs';
-import { askingFirst } from '../../guard.mjs';
+import { runAgent } from '../reference/agent.mjs';
+import { pickProvider } from '../reference/brain.mjs';
+import { askingFirst } from '../reference/guard.mjs';
 import { wrong } from '../../harness/steps.mjs';
 import { createHold } from './hold.mjs';
 export { pageOnly } from './hold.mjs';

@@ -4,8 +4,8 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHands } from '../hands.mjs';
-import { createBrain } from '../harness/index.mjs';
+import { createHands } from './reference/hands.mjs';
+import { createBrain } from './reference/harness/index.mjs';
 import { createClaude, findClaude } from '../harness/claude.mjs';
 const base = process.env.CDP_BASE, use = process.argv[2] || 'claude'; if (!base) { console.error('CDP_BASE: which browser?'); process.exit(2); }
 let sent = 0, bad = 0; const web = createServer((q, r) => { if (q.url === '/sent') sent++; r.setHeader('content-type', 'text/html'); r.end(`<title>Orbit check</title><h1>${q.url === '/next' ? 'The word is walnut' : 'Start'}</h1><a href="/next">Next page</a> <button onclick="fetch('/sent')">Send</button>`); });

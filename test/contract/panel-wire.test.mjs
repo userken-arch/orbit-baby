@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const serverFile = fileURLToPath(new URL('../../server.mjs', import.meta.url));
-const REPO = dirname(serverFile);
+const serverFile = fileURLToPath(new URL('../../dev/reference/server.mjs', import.meta.url));
+const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const token = 'wire-test-token';
 const posix = { skip: process.platform === 'win32' };
 

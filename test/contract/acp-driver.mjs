@@ -1,6 +1,6 @@
 // Test-only NDJSON adapter around the real ACP harness. The wire controller
 // never imports Orbit implementation code; this process is the swappable JS side.
-import { createAcp } from '../../harness/acp.mjs';
+import { createAcp } from '../../dev/reference/harness/acp.mjs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { mkdtempSync } from 'node:fs';

@@ -11,7 +11,7 @@ import { createMcp } from './mcp.mjs';
 import { createChatLink } from './chatlink.mjs';
 import { findFastagent } from './fastagent.mjs';
 import { guarded, NOT_PASSED_ON } from './guard.mjs';
-import { MAX_ASK } from './harness/words.mjs';
+import { MAX_ASK } from '../../harness/words.mjs';
 
 const FOR_CLAUDE = new Set(['reply', 'wait_for_person']);      // tools for a session that is talked to through the panel
 const ABOUT_PANEL = /\s*The person can also type to you in Orbit Baby's panel[^]*$/;

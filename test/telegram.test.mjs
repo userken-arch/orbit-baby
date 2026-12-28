@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
-import { phoneFor, serveHands } from '../harness/index.mjs';
-import { pair, pieces, startTelegram } from '../telegram.mjs';
+import { phoneFor, serveHands } from '../dev/reference/harness/index.mjs';
+import { pair, pieces, startTelegram } from '../dev/reference/telegram.mjs';
 
 const listen = (s) => new Promise((ok) => s.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${s.address().port}`)));
 const body = async (req) => { let b = ''; for await (const d of req) b += d; return JSON.parse(b || '{}'); };
@@ -98,7 +98,7 @@ test('the real server, started as the app starts it, reads the pairing and takes
   mkdirSync(join(home, 'orbit-baby'));
   writeFileSync(join(home, 'orbit-baby', 'telegram.json'), JSON.stringify({ token: 't', chat: 7, api: tg.url }));
   const env = { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, ORBIT_BABY_PORT: '0', ORBIT_BABY_INSIDE: '1' };
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../server.mjs', import.meta.url))], { env, stdio: ['pipe', 'ignore', 'inherit'] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../dev/reference/server.mjs', import.meta.url))], { env, stdio: ['pipe', 'ignore', 'inherit'] });
   t.after(() => { child.kill(); rmSync(home, { recursive: true, force: true }); });
   child.stdin.write('secret\n');
   tg.write('hello');

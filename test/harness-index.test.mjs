@@ -6,7 +6,7 @@ import net from 'node:net';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { choose, chosen, createBrain, installed, onPath, sessionFilePath } from '../harness/index.mjs';
+import { choose, chosen, createBrain, installed, onPath, sessionFilePath } from '../dev/reference/harness/index.mjs';
 import { inParts } from '../harness/words.mjs';
 
 const nap = (ms = 10) => new Promise((r) => setTimeout(r, ms));

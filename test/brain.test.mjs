@@ -1,7 +1,7 @@
 // One key, two wire formats. No network: fetch is scripted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickProvider, makeBrain } from '../brain.mjs';
+import { pickProvider, makeBrain } from '../dev/reference/brain.mjs';
 
 const TOOLS = [{ name: 'look', description: 'd', inputSchema: { type: 'object' } }];
 const signal = new AbortController().signal;
@@ -90,7 +90,7 @@ test('rate limits wait and retry; a used-up day, a bad key and no credit do not'
 });
 
 test('Groq "request too large" asks for less; errors hide account ids', async () => {
-  const { tokenCap, modelError } = await import('../brain.mjs');
+  const { tokenCap, modelError } = await import('../dev/reference/brain.mjs');
   const txt = JSON.stringify({ error: { message: 'Request too large for model `qwen/qwen3.8-27b` in organization `org_EXAMPLE` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1600.' } });
   assert.equal(tokenCap(txt), 900);
   assert.equal(tokenCap('{"error":{"message":"Rate limit reached, try again in 2s"}}'), 0);

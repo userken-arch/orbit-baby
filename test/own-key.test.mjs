@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
-import { saveModel, readAddress } from '../setup.mjs';
-import { pickProvider, makeBrain, modelFile } from '../brain.mjs';
-import { createHands, runFolder } from '../hands.mjs';
-import { askingFirst, guarded, webAddress } from '../guard.mjs';
-import { actFor, convoOf, createApp, route } from '../server.mjs';
+import { saveModel, readAddress } from '../dev/reference/setup.mjs';
+import { pickProvider, makeBrain, modelFile } from '../dev/reference/brain.mjs';
+import { createHands, runFolder } from '../dev/reference/hands.mjs';
+import { askingFirst, guarded, webAddress } from '../dev/reference/guard.mjs';
+import { actFor, convoOf, createApp, route } from '../dev/reference/server.mjs';
 
 const FA = fileURLToPath(new URL('../dev/fake-fa.mjs', import.meta.url));
 const place = (t) => { const d = mkdtempSync(join(tmpdir(), 'orbit-key-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };

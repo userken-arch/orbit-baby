@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { godCommand, godmode } from '../godmode.mjs';
-import { createBrain } from '../harness/index.mjs';
-import { createHands } from '../hands.mjs';
+import { godCommand, godmode } from '../dev/reference/godmode.mjs';
+import { createBrain } from '../dev/reference/harness/index.mjs';
+import { createHands } from '../dev/reference/hands.mjs';
 
 test('off unless turned on at the computer, and a broken file is off', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'orbit-god-')), o = { env: {}, home }; t.after(() => rmSync(home, { recursive: true, force: true }));

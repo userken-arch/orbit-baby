@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGENTS, createAcp, doing, question } from '../harness/acp.mjs';
+import { AGENTS, createAcp, doing, question } from '../dev/reference/harness/acp.mjs';
 
 const FAKE = fileURLToPath(new URL('../dev/fake-acp.mjs', import.meta.url));
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -4,8 +4,8 @@ import { createServer } from 'node:http';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHands } from '../hands.mjs';
-import { actFor } from '../server.mjs';
+import { createHands } from './reference/hands.mjs';
+import { actFor } from './reference/server.mjs';
 const base = process.env.CDP_BASE; if (!base) { console.error('CDP_BASE: which browser?'); process.exit(2); }
 let sent = 0, bad = 0; const files = []; const web = createServer((q, r) => { if (q.url === '/sent') sent++; if (q.url.startsWith('/file?')) files.push(q.url.slice(6)); r.setHeader('content-type', 'text/html'); r.end('<title>Orbit check</title><h1>Hello</h1><button onclick="fetch(\'/sent\')">Send</button><button onclick="document.title=\'next\'">Next</button><label>CV <input type="file" onchange="fetch(\'/file?\' + this.files[0].name)"></label>'); });
 await new Promise((ok) => web.listen(0, '127.0.0.1', ok)); const url = `http://127.0.0.1:${web.address().port}/`;

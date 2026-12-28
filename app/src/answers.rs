@@ -20,10 +20,8 @@ pub fn start() -> Result<(), String> {
     let mut s = SERVER.lock().unwrap();
     if let Some(s) = s.as_mut() { if matches!(s.child.try_wait(), Ok(None)) || s.born.elapsed() < Duration::from_secs(3) { return Ok(()); } }
     let mut command = if let Some(file) = env::var_os("ORBIT_SERVER") {
-        // Explicit override for comparing the old JS implementation.
-        let mut cmd = Command::new("node");
-        cmd.arg(file);
-        cmd
+        // Only an explicit executable override selects a comparison server.
+        Command::new(file)
     } else {
         let mut cmd = Command::new(env::current_exe().map_err(|e| e.to_string())?);
         cmd.arg("--orbit-server");

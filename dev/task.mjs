@@ -1,9 +1,9 @@
 // Run one goal through the standalone loop from a terminal and print the timing of every step.
 //   CDP_BASE=http://127.0.0.1:9223 node dev/task.mjs "open example.com and tell me its heading"
-import { runAgent } from '../agent.mjs';
-import { createMcp } from '../mcp.mjs';
-import { fastagentServer } from '../fastagent.mjs';
-import { makeBrain, pickProvider } from '../brain.mjs';
+import { runAgent } from 'reference/agent.mjs';
+import { createMcp } from './reference/mcp.mjs';
+import { fastagentServer } from './reference/fastagent.mjs';
+import { makeBrain, pickProvider } from 'reference/brain.mjs';
 
 const goal = process.argv.slice(2).join(' ');
 const p = pickProvider();

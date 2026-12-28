@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDDG, unwrapDDG, cleanHTML, thinkStripper, createApp } from '../server.mjs';
+import { parseDDG, unwrapDDG, cleanHTML, thinkStripper, createApp } from '../dev/reference/server.mjs';
 
 test('parseDDG extracts title, unwrapped url, domain, snippet', () => {
   const html = `
@@ -39,18 +39,18 @@ test('server rejects foreign Host and Origin (rebinding/CSRF guard)', async () =
 });
 
 test('searchProvider: keyless either way', async () => {
-  const { searchProvider } = await import('../server.mjs');
+  const { searchProvider } = await import('../dev/reference/server.mjs');
   assert.equal(searchProvider({}), 'duckduckgo');
   assert.equal(searchProvider({ ORBIT_BABY_SEARXNG_URL: 'http://s' }), 'searxng');
 });
 
 test('a question that leans on the conversation is planned, a plain news one is not', async () => {
-  const { refersBack } = await import('../server.mjs');
+  const { refersBack } = await import('../dev/reference/server.mjs');
   assert.ok(!refersBack('what was on the news today?')); assert.ok(refersBack('any news about her?'));
 });
 
 test('route: actions go to fastagent, questions get answers', async () => {
-  const { route } = await import('../server.mjs');
+  const { route } = await import('../dev/reference/server.mjs');
   const doing = ['play me shenseea sidechick song on youtube in full screen', 'can you open my homelab repo?',
     'pause the music', 'Orbit, close this tab', 'search for burna boy on youtube', 'make it fullscreen',
     'please turn down the volume', 'hey orbit, go to github', 'open spotify and play my liked songs'];
@@ -62,14 +62,14 @@ test('route: actions go to fastagent, questions get answers', async () => {
 
 // What a review found (25 December): questions that started acting, and requests that were only answered.
 test('route: names of things are not instructions, and ordinary requests are', async () => {
-  const { route } = await import('../server.mjs');
+  const { route } = await import('../dev/reference/server.mjs');
   const asking = `Open source licences: which one should I pick?|open relationship meaning|Start-up costs for a small bakery?|start date of ramadan 2027|Play on words, what does it mean?|stop words in NLP, what are they|Volume of a sphere formula|volume of a cylinder with radius 3 and height 5?|Next.js or Remix, which is better?|next election in Kenya?|next public holiday in kenya when|previous president of Kenya?|Google CEO name|Google's share price today?|Focus group meaning|Move semantics in Rust, explain|Copy constructor vs assignment in C++|Type 2 diabetes symptoms|type errors in typescript how do i fix|Press freedom in Kenya|Click fraud: how does it work?|Download speed is slow, why?|Close friend is ignoring me, what do I do|send me a short poem about rain|watch battery sizes list|exit interview questions|quit smoking tips|Screenshot shortcut on Windows?|resume tips for a first job|Resume or CV, which one for Kenya?|stop snoring how|help me type a polite email to my landlord|please help me reply to this message: are you free on friday|Queue vs stack|visit visa requirements for uk|skip lists explained|Mute swan facts|delete vs truncate in sql|how do i close a tab with the keyboard|what does play it by ear mean|is it safe to turn off my pc at the plug|why wont this page open|open plan kitchen ideas|google pixel 9 camera specs`;
   const doing = `open youtube|i want to watch the news on youtube|could you please close this tab|turn the volume down|turn it down a bit|put some music on|book a table for two at 7|find the cheapest flight to Mombasa on Google Flights|write "hello" in the search box|show me my gmail|take me to gmail|kindly open my email|hi, open youtube|hey orbit open youtube|now play the next one|then click the second link|delete this email|message Amina that I am late|log in to github|Orbit, pause the music|yo play wizkid|ok open the first one|can u open gmail|close gmail|next song|pause|volume up|type "hello" in the box|screenshot|pull up my mail|switch my tab over to gmail`;
   for (const q of asking.split('|')) assert.equal(route(q), 'ask', q);
   for (const q of doing.split('|')) assert.equal(route(q), 'do', q);
 });
 test('playing is checked only when asked for, and nothing is done again after a send', async () => {
-  const { checkDone, runAgent } = await import('../agent.mjs');
+  const { checkDone, runAgent } = await import('../dev/reference/agent.mjs');
   const page = { ok: true, text: 'Inbox | https://mail.example.com/\n[1] button "Send"' }, look = { call: async () => page };
   for (const g of ['send the song lyrics to Amina', 'search for a music teacher in Nairobi', 'open my watch list on imdb', 'download the video of the meeting', 'open the video settings in Zoom', 'send the video link to Amina', 'put on your jacket', 'resume writing my essay']) assert.deepEqual(await checkDone(g, look), {}, g);
   for (const g of ['play burna boy', 'open youtube and play sauti sol', 'can you play some music', 'i want to watch the news', 'go to youtube and put some music on', 'watch the match', 'start playing burna boy', 'hit play']) assert.ok((await checkDone(g, look)).problem, g);
@@ -82,14 +82,14 @@ test('playing is checked only when asked for, and nothing is done again after a 
 });
 
 test('runAgent: Stop before a done is stopped, not done', async () => {
-  const { runAgent } = await import('../agent.mjs'); const stop = new AbortController();
+  const { runAgent } = await import('../dev/reference/agent.mjs'); const stop = new AbortController();
   const hands = { connect: async () => ({ tools: [], instructions: '' }), call: async () => ({ ok: true, text: '' }) };
   const brain = { converse: () => ({ usage: {}, say() {}, results() {}, next: async () => { stop.abort(); return { calls: [{ id: '1', name: 'done', args: { summary: 'Played.' } }] }; } }) };
   assert.equal((await runAgent({ goal: 'play it', hands, brain, signal: stop.signal, onStep() {} })).status, 'stopped');
 });
 
 test('describeCall writes status lines from the call', async () => {
-  const { describeCall } = await import('../agent.mjs');
+  const { describeCall } = await import('../dev/reference/agent.mjs');
   const el = new Map([[16, 'Willy Paul & JZyNo - KUU KUU (Official Lyric Video)']]);
   assert.equal(describeCall('open', { url: 'https://www.youtube.com/results?search_query=willy+paul' }), 'Searching youtube.com for “willy paul”');
   assert.match(describeCall('click', { target: 16 }, el), /^Clicking “Willy Paul & JZyNo/);
@@ -98,7 +98,7 @@ test('describeCall writes status lines from the call', async () => {
 });
 
 test('judgeDone: claims are checked against real media state', async () => {
-  const { judgeDone } = await import('../agent.mjs');
+  const { judgeDone } = await import('../dev/reference/agent.mjs');
   const playing = { title: 'Sauti Sol - Mziki', paused: false, fullscreen: false, page_fullscreen: false };
   const fsPlaying = { ...playing, fullscreen: true, page_fullscreen: true };
   const paused = { title: 'results', paused: true, fullscreen: false, page_fullscreen: true };
@@ -118,7 +118,7 @@ test('judgeDone: claims are checked against real media state', async () => {
 });
 
 test('judgeDone: what plays must match what was asked for', async () => {
-  const { judgeDone, subjectWords } = await import('../agent.mjs');
+  const { judgeDone, subjectWords } = await import('../dev/reference/agent.mjs');
   const p = (title, fs = false) => ({ title, paused: false, fullscreen: fs, page_fullscreen: fs });
   assert.deepEqual(subjectWords("play me a song by willy paul but first pause what's playing"), ['willy', 'paul']);
   assert.deepEqual(subjectWords('play some music'), []);
@@ -130,7 +130,7 @@ test('judgeDone: what plays must match what was asked for', async () => {
   assert.equal(judgeDone('play me a nyashinski song in full screen', [p('Sauti Sol - Short N Sweet ft Nyashinski', true)]), null);
 });
 
-import { judgeDone, checkDone, describeCall } from '../agent.mjs';
+import { judgeDone, checkDone, describeCall } from '../dev/reference/agent.mjs';
 
 test('done-gate: system-media entries (fullscreen unknown) are not held to the fullscreen check', () => {
   const mpris = [{ title: 'Sauti Sol - Suzanna (Official Video)', paused: false, fullscreen: null }];
@@ -152,7 +152,7 @@ test('checkDone: lets done through when it cannot measure, but marks it unverifi
 });
 
 test('research: intent, query plans, merging, safe fetching, page excerpts', async () => {
-  const { wantsResearch, parseQueries, mergeResults, fetchable, pageText, excerpt, wikiURL, route } = await import('../server.mjs');
+  const { wantsResearch, parseQueries, mergeResults, fetchable, pageText, excerpt, wikiURL, route } = await import('../dev/reference/server.mjs');
   for (const q of ['research about looze canone', 'who is this guy?', "who's Looze Cannon", 'can you find out who made this', 'tell me more about him', "what's the latest on Hyprland"])
     assert.ok(wantsResearch(q), q);
   for (const q of ['summarise this page', 'fix this error', 'write a haiku'])
@@ -180,12 +180,12 @@ test('research: intent, query plans, merging, safe fetching, page excerpts', asy
 });
 
 test('onTopic drops Wikipedia pages that only mention a query word', async () => {
-  const { onTopic } = await import('../server.mjs');
+  const { onTopic } = await import('../dev/reference/server.mjs');
   assert.deepEqual(onTopic([{ title: 'Tracy (name)' }, { title: 'Looze Cannon' }, { title: 'Cannon' }], 'Looze Cannon rapper').map((x) => x.title), ['Looze Cannon', 'Cannon']);
 });
 
 test('runAgent: a done the check keeps refusing stops early instead of looping to the step limit', async () => {
-  const { runAgent } = await import('../agent.mjs');
+  const { runAgent } = await import('../dev/reference/agent.mjs');
   let turns = 0;
   const brain = { converse: () => ({ usage: {}, next: async () => ({ calls: [{ id: `c${++turns}`, name: 'done', args: { summary: 'Played it.' } }] }), results() {}, say() {} }) };
   const hands = { connect: async () => ({ tools: [] }), call: async () => ({ ok: true, text: 'Some Song | https://y\nmedia: video paused at 0s' }) };
@@ -196,13 +196,13 @@ test('runAgent: a done the check keeps refusing stops early instead of looping t
 });
 
 test('withSelection: the selected text goes along, marked as text and not instructions', async () => {
-  const { withSelection } = await import('../server.mjs');
+  const { withSelection } = await import('../dev/reference/server.mjs');
   assert.equal(withSelection('why?', ''), 'why?');
   assert.match(withSelection('why?', 'a cliff'), /^why\?\n\n[^]*not instructions[^]*<selected>\na cliff\n<\/selected>$/);
 });
 
 test('the server inside the prototype answers only who knows its token, and only what the prototype asks', async () => {
-  const { createApp } = await import('../server.mjs'); const http = await import('node:http');
+  const { createApp } = await import('../dev/reference/server.mjs'); const http = await import('node:http');
   const get = (port, path, headers = {}) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port, path, headers: { host: '127.0.0.1:7474', ...headers } }, (r) => { r.resume(); ok(r.statusCode); }).on('error', no));
   const up = (o) => new Promise((ok) => { const s = createApp(o).listen(0, '127.0.0.1', () => ok(s)); });
   const own = await up({ token: 'abc' }), p = own.address().port, mine = { 'x-orbit-token': 'abc' };

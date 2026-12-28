@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWatch } from '../harness/watch.mjs';
-import { createBrain } from '../harness/index.mjs';
+import { createWatch } from '../dev/reference/harness/watch.mjs';
+import { createBrain } from '../dev/reference/harness/index.mjs';
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 const watching = (o) => { const got = []; return { got, w: createWatch({ onTrouble: (t) => got.push(t.what), quietMs: 60, waitMs: 60, many: 3, ...o }) }; };
 

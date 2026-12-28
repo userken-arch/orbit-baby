@@ -1,7 +1,7 @@
 // The loop with scripted parts: no model, no fastagent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runAgent, describeCall, personSaidNo, mediaFromLook, controlOf } from '../agent.mjs';
+import { runAgent, describeCall, personSaidNo, mediaFromLook, controlOf } from '../dev/reference/agent.mjs';
 
 const DENIED = `The person did not allow it (clicking "Send": it would send or post something). Don't try another way; ask them what they want.`;
 function parts(calls, tool = () => 'ok') {

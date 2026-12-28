@@ -1,7 +1,7 @@
 // The free models OpenCode has here, as the router ranks them now: node dev/models.mjs
 import { execFileSync } from 'node:child_process';
-import { createLog } from '../harness/log.mjs';
-import { createRouter } from '../harness/router.mjs';
+import { createLog } from './reference/harness/log.mjs';
+import { createRouter } from './reference/harness/router.mjs';
 const last = createLog().recent(1e6, { all: true }).findLast((e) => e.kind === 'turn' && e.model);
 if (last) console.log(`Last turn: ${last.models || last.model}, ${last.what}, ${new Date(last.at).toLocaleString()}\n`);
 const all = execFileSync('opencode', ['models'], { encoding: 'utf8', timeout: 60_000 }).split('\n').map((l) => l.trim()).filter(Boolean);

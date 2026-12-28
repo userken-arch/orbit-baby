@@ -1,5 +1,5 @@
 // What the agents did, turn by turn, from the activity log: node dev/steps.mjs [how many turns] [--model part-of-its-name]
-import { createLog } from '../harness/log.mjs';
+import { createLog } from './reference/harness/log.mjs';
 const args = process.argv.slice(2), at = args.indexOf('--model'), only = at >= 0 ? args.splice(at, 2)[1] : '', n = Number(args[0]) || 5;
 const s = (ms) => (ms === undefined ? '-' : `${(ms / 1000).toFixed(1)}s`).padStart(7);
 const turns = new Map();

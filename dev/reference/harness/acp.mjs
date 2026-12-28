@@ -12,10 +12,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
-import { asksItself, cleanEnv, scriptsIn } from './claude.mjs';
-import { command as bare, createSteps, exited, wrong } from './steps.mjs';
+import { asksItself, cleanEnv, scriptsIn } from '../../../harness/claude.mjs';
+import { command as bare, createSteps, exited, wrong } from '../../../harness/steps.mjs';
 import { inWords, isFree, reason } from './router.mjs';
-import { inParts, MAX_ASK, seen } from './words.mjs';
+import { inParts, MAX_ASK, seen } from '../../../harness/words.mjs';
 
 // Another ACP agent is one more line here. `tool` says which of fastagent's tools a question is about, for an agent that marks
 // that itself (never read from a title, which can say anything). `viaCode`: its models call the tools from a program, and small ones guess the names.

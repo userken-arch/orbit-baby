@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createCodex } from '../harness/codex.mjs';
+import { createCodex } from '../dev/reference/harness/codex.mjs';
 
 const FAKE = resolve(import.meta.dirname, '../dev/fake-codex.mjs'), rest = (ms) => new Promise((r) => setTimeout(r, ms));
 const test = (name, f) => one(name, { concurrency: true, timeout: 20_000 }, f);

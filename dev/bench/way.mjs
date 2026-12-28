@@ -1,7 +1,7 @@
 // A way of doing something that worked, kept with its blanks marked, and done again with another example (docs/memory.md, "The first test").
 // Only the benchmark uses this, on its own test pages. It is a try and not Orbit's memory: Ken sees the result before anything more is built.
 import { createHash } from 'node:crypto';
-import { personSaidNo } from '../../agent.mjs';
+import { personSaidNo } from '../reference/agent.mjs';
 
 const ACTS = new Set(['open', 'click', 'type', 'key']), ONLY_LOOKS = new Set(['look', 'say']);      // any other tool: no way is kept
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flat = (s) => String(s).trim().replace(/\s+/g, ' ');

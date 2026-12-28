@@ -2,7 +2,7 @@
 // person's apps, screen, files and other pages must stay out of reach, in code and not by asking the model. One gate for all: every call to
 // fastagent goes through createHold; an agent's own tools are taken away (OpenCode by its settings in run.mjs, Claude Code by handsOnly in harness/claude.mjs).
 import { realpathSync } from 'node:fs';
-import { webAddress } from '../../guard.mjs';
+import { webAddress } from '../reference/guard.mjs';
 
 // Everything a tool may be given here. Tools and arguments that aren't in this list don't reach fastagent, so a new one is closed until somebody has looked at it.
 const TAKES = { look: ['wait_text', 'max', 'read'], tabs: ['use', 'close'], open: ['url', 'new_tab', 'front'], click: ['target', 'index'], type: ['target', 'text', 'submit'], key: ['keys'], fill_form: ['fields', 'advance'], scroll: ['amount', 'to'], media: ['action'], say: ['text', 'end'] };

@@ -6,9 +6,9 @@
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { makeBrain } from '../../brain.mjs';
-import { askingFirst } from '../../guard.mjs';
-import { createHands } from '../../hands.mjs';
+import { makeBrain } from '../reference/brain.mjs';
+import { askingFirst } from '../reference/guard.mjs';
+import { createHands } from '../reference/hands.mjs';
 import { createHold } from './hold.mjs';
 import { isOwn, modelFor, outOfReach, ownTurn, takeKey } from './own.mjs';
 import { browser, site } from './place.mjs';

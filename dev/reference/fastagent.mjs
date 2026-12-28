@@ -16,7 +16,7 @@ const kind = (p) => { try { const s = statSync(p); return s.isDirectory() ? 'dir
 const runs = (p) => { try { accessSync(p, constants.X_OK); return kind(p) === 'file'; } catch { return false; } };
 
 // → { command, args, from }. Throws, with words for the panel, when there is nothing to start.
-export function findFastagent({ env = process.env, platform = process.platform, beside = join(HERE, '..', 'fastagent'), warn = console.error } = {}) {
+export function findFastagent({ env = process.env, platform = process.platform, beside = join(HERE, '../../..', 'fastagent'), warn = console.error } = {}) {
   const exe = platform === 'win32' ? 'fa.exe' : 'fa';
   const program = (command, from) => ({ command, args: ['mcp'], from });
   const checkout = (dir, from) => {

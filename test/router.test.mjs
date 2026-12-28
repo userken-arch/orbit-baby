@@ -5,10 +5,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAcp } from '../harness/acp.mjs';
-import { createBrain } from '../harness/index.mjs';
-import { createLog } from '../harness/log.mjs';
-import { createRouter, isFree, reason } from '../harness/router.mjs';
+import { createAcp } from '../dev/reference/harness/acp.mjs';
+import { createBrain } from '../dev/reference/harness/index.mjs';
+import { createLog } from '../dev/reference/harness/log.mjs';
+import { createRouter, isFree, reason } from '../dev/reference/harness/router.mjs';
 
 const MIN = 60_000, NOON = Date.UTC(2026, 11, 26, 12);
 const ALL = ['opencode/a-free', 'opencode/b-free', 'nvidia/hangs', 'nvidia/good', 'ifm/partway', 'openrouter/paid'];

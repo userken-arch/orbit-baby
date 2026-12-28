@@ -5,7 +5,7 @@
 //   many      more steps than a small task takes
 //   shell     it runs fastagent from the shell, where Orbit can't show its questions
 // Each is told once a turn (quiet: once for each silence). words are for the person, on the orb.
-import { runsFastagent } from './claude.mjs';
+import { runsFastagent } from '../../../harness/claude.mjs';
 
 export function createWatch({ onTrouble, quietMs = 30_000, waitMs = 20_000, many = 25 }) {
   const told = new Set(), wrong = new Map(); let timer = null, doing = '', asking = false, steps = 0, over = false;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createLog, summary } from '../harness/log.mjs';
+import { createLog, summary } from '../dev/reference/harness/log.mjs';
 
 const temp = (t) => { const home = mkdtempSync(join(tmpdir(), 'orbit-baby-log-')); t.after(() => rmSync(home, { recursive: true, force: true })); return home; };
 const at = () => new Date('2026-12-25T10:00:00.000Z');

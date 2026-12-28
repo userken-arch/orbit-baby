@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { fastagentServer, findFastagent } from '../fastagent.mjs';
-import { createMcp } from '../mcp.mjs';
+import { fastagentServer, findFastagent } from '../dev/reference/fastagent.mjs';
+import { createMcp } from '../dev/reference/mcp.mjs';
 
 const EXE = process.platform === 'win32' ? 'fa.exe' : 'fa';
 function setup(t) {
@@ -48,7 +48,7 @@ test('Orbit\'s copy never takes the chat socket', () => {
 });
 
 test("the browser: Orbit's setting, then the person's fastagent setting, then the usual port", async () => {
-  const { browserBase } = await import('../fastagent.mjs'); const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { browserBase } = await import('../dev/reference/fastagent.mjs'); const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const home = mkdtempSync(join(tmpdir(), 'orbit-br-')), of = (env) => browserBase(env, home, 'linux');
   assert.equal(of({}), 'http://127.0.0.1:9222'); mkdirSync(join(home, '.config/fastagent'), { recursive: true }); writeFileSync(join(home, '.config/fastagent/settings.json'), '{"browser":null}'); assert.equal(of({}), 'http://127.0.0.1:9222');
   writeFileSync(join(home, '.config/fastagent/settings.json'), '{"browser":"http://127.0.0.1:9223"}'); assert.equal(of({}), 'http://127.0.0.1:9223');

@@ -2,7 +2,7 @@
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { seen } from './words.mjs';
+import { seen } from '../../../harness/words.mjs';
 
 const MODES = new Set(['ask', 'auto', 'god']), BY = new Set(['you', 'refused', 'rule', 'auto', 'god']);
 const redact = (s) => s

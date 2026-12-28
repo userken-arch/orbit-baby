@@ -4,8 +4,8 @@
 // 2026-12-24) are closed here: an address that is a script (javascript:, data:) or a file of this computer, and attaching a file to a page.
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { asksItself } from './harness/claude.mjs';
-import { MAX_ASK, seen } from './harness/words.mjs';
+import { asksItself } from '../../harness/claude.mjs';
+import { MAX_ASK, seen } from '../../harness/words.mjs';
 
 const no = (text, outcome = null) => ({ ok: false, outcome, text, images: [] });
 // The address as the browser will read it, or null when it isn't a web address. The answer is what gets opened, never what was given.
