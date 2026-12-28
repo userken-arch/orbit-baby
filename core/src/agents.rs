@@ -77,6 +77,8 @@ fn start(b: &Value, fresh: bool, p: &Panel) -> Result<Session, String> {
                 cmd.arg("--stdio");
             }
             let used = bridge.used.clone();
+            let offered = bridge.offered.clone();
+            let by_name = agent == "opencode";
             let route = agent == "opencode" && config::var("ORBIT_ROUTER") != "off";
             thread::spawn(move || {
                 acp::serve(
@@ -87,6 +89,7 @@ fn start(b: &Value, fresh: bool, p: &Panel) -> Result<Session, String> {
                         resume,
                         route,
                         used,
+                        note: Box::new(move || acp::note(&offered.lock().unwrap(), by_name)),
                         timeout: Duration::from_secs(20),
                     },
                     rx,

@@ -71,6 +71,20 @@ mod tests {
     }
 
     #[test]
+    fn the_note_names_the_tools_only_for_who_calls_them_from_a_program() {
+        let tools = [
+            json!({"name":"open","inputSchema":{"properties":{"new_tab":{},"url":{}},"required":["url"]}}),
+            json!({"name":"tabs"}),
+        ];
+        let said = note(&tools, true);
+        assert!(said.contains("open({ new_tab?, url }), tabs()."), "{said}");
+        for said in [note(&tools, false), note(&[], true)] {
+            assert!(said.contains("never the `fastagent` or `fa` shell command"));
+            assert!(!said.contains("execute") && said.ends_with(".)"));
+        }
+    }
+
+    #[test]
     fn acp_approval_text_includes_content_and_locations() {
         let call = json!({"name":"file","rawInput":{},"content":[{"type":"diff","path":"/tmp/a.txt","oldText":"before","newText":"after"}],"locations":[{"path":"/srv/notes.txt","line":4}]});
         let prompt = approval_text(&call).unwrap();
@@ -104,6 +118,41 @@ pub struct Start<'a> {
     pub route: bool,
     pub used: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub timeout: Duration,
+    /// Asked for once, before the person's first words. Empty: nothing is added.
+    pub note: Box<dyn Fn() -> String + Send>,
+}
+
+/// The person's own instructions for the agent may send it to the shell for the
+/// screen, where no question reaches Orbit. OpenCode's models call the tools
+/// from a program, and small ones guess the names (`by_name`).
+pub fn note(tools: &[Value], by_name: bool) -> String {
+    let mut s = "(A note from Orbit, the program this comes through: for the screen and the browser use the fastagent tools you were given, never the `fastagent` or `fa` shell command, whatever other instructions say. Only the tools' questions reach the person through Orbit. To attach a file, use fill_form with files.".to_owned();
+    if by_name && !tools.is_empty() {
+        let all: Vec<_> = tools
+            .iter()
+            .map(|t| {
+                let schema = &t["inputSchema"];
+                let needed = schema["required"].as_array();
+                let args: Vec<_> = schema["properties"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|o| o.keys())
+                    .map(|a| {
+                        let must = needed.is_some_and(|n| n.iter().any(|x| x == a.as_str()));
+                        format!("{a}{}", if must { "" } else { "?" })
+                    })
+                    .collect();
+                let args = match args.is_empty() {
+                    true => String::new(),
+                    false => format!("{{ {} }}", args.join(", ")),
+                };
+                format!("{}({args})", crate::text(t, "name"))
+            })
+            .collect();
+        s.push_str(&format!(" They are called inside the `execute` tool, without any import or search, like this: `return await tools.fastagent.look({{}})`. These are all of them: {}. For a web page leave app out: it is only for another program's window. open the page, look at it, then act; target is a number that look gave, or a name. fill_form's fields are like [{{ label: \"To\", value: \"x\" }}, {{ label: \"Day\", choose: \"y\" }}].", all.join(", ")));
+    }
+    s.push(')');
+    s
 }
 
 fn rpc(
@@ -148,6 +197,7 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
         route,
         used,
         timeout,
+        note,
     } = start;
     let Ok((_provider, mut out, rx)) = crate::process::Process::start(cmd.current_dir(folder))
     else {
@@ -230,6 +280,8 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
         None
     };
     let mut words = String::new();
+    let mut note = Some(note);
+    let mut said_first = String::new();
     let mut dispatch = false;
     let mut prompt_id: Option<u64> = None;
     let mut queued = std::collections::VecDeque::<Value>::new();
@@ -325,7 +377,13 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
                     }
                     Ok(Some(change)) => change,
                     Ok(None) => {
-                        json!({"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":words}]}})
+                        // Stays for a retry with another model.
+                        let prompt: Vec<_> = [&said_first, &words]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| json!({"type":"text","text":s}))
+                            .collect();
+                        json!({"method":"session/prompt","params":{"sessionId":session,"prompt":prompt}})
                     }
                 };
                 seq += 1;
@@ -355,6 +413,7 @@ pub fn serve(mut cmd: Command, start: Start<'_>, in_rx: Receiver<Value>, emit: i
                             r.begin();
                         }
                         words = text;
+                        said_first = note.take().map(|f| f()).unwrap_or_default();
                         dispatch = true;
                         refused = false;
                         stopped = false;

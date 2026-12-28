@@ -31,6 +31,7 @@ fn main() {
             resume: None,
             route: false,
             used: Default::default(),
+            note: Box::new(String::new),
             timeout: std::time::Duration::from_secs(2),
         },
         rx,

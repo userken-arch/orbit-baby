@@ -496,6 +496,8 @@ pub struct Bridge {
     pub spec: Value,
     pub used: Arc<AtomicBool>,
     pub current: Arc<Mutex<Option<Panel>>>,
+    /// What the agent was offered; empty until it has asked for its tools.
+    pub offered: Arc<Mutex<Vec<Value>>>,
 }
 impl Bridge {
     pub fn new() -> Result<Self, String> {
@@ -508,6 +510,8 @@ impl Bridge {
         let used = Arc::new(AtomicBool::new(false));
         let observed = used.clone();
         let shared = Arc::new(Mutex::new(None::<Hands>));
+        let offered: Arc<Mutex<Vec<Value>>> = Default::default();
+        let shown = offered.clone();
         thread::spawn(move || {
             while weak.strong_count() > 0 {
                 let Ok((mut client, _)) = listener.accept() else {
@@ -517,6 +521,7 @@ impl Bridge {
                 let w = weak.clone();
                 let used = observed.clone();
                 let hands = shared.clone();
+                let shown = shown.clone();
                 thread::spawn(move || {
                     let Ok(reader) = client.try_clone() else {
                         return;
@@ -558,9 +563,12 @@ impl Bridge {
                                 "initialize" => Ok(
                                     json!({"protocolVersion":args["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fastagent","version":"1"},"instructions":h.instructions}),
                                 ),
-                                "tools/list" => Ok(
-                                    json!({"tools":bridge_tools(&h.tools,telegram::PHONE.get().is_some())}),
-                                ),
+                                "tools/list" => {
+                                    let tools =
+                                        bridge_tools(&h.tools, telegram::PHONE.get().is_some());
+                                    shown.lock().unwrap().clone_from(&tools);
+                                    Ok(json!({"tools":tools}))
+                                }
                                 "tools/call" => {
                                     let p = panel.as_ref().ok_or("No active request.")?;
                                     if p.stopped() {
@@ -597,6 +605,7 @@ impl Bridge {
             spec,
             used,
             current,
+            offered,
         })
     }
 }

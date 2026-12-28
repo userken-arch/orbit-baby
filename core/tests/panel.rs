@@ -1249,3 +1249,24 @@ fn an_own_key_task_keeps_its_notes_when_older_pages_are_cut() {
     let hands = fs::read_to_string(s.home.path().join("hands.log")).unwrap();
     assert!(!hands.contains("note") && !hands.contains("Bahari"));
 }
+
+#[test]
+fn an_acp_agent_is_told_once_to_use_the_guarded_tools() {
+    let s = Server::start(true);
+    fixture_agent(&s, "gemini", "load");
+    turn(&s, "hello", |_| false);
+    turn(&s, "hello again", |_| false);
+    let log = fs::read_to_string(s.home.path().join("agent.log")).unwrap();
+    let prompts: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| m["params"]["prompt"].clone())
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let note = prompts[0][0]["text"].as_str().unwrap();
+    assert!(note.contains("never the `fastagent` or `fa` shell command"));
+    // The person's own words stand apart from it, unchanged.
+    assert_eq!(prompts[0][1]["text"], "hello");
+    assert_eq!(prompts[1], json!([{"type":"text","text":"hello again"}]));
+}
